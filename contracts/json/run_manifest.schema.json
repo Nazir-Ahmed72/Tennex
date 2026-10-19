@@ -1,0 +1,239 @@
+{
+  "$defs": {
+    "ModelInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
+        },
+        "weights": {
+          "title": "Weights",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "weights"
+      ],
+      "title": "ModelInfo",
+      "type": "object"
+    },
+    "StageManifest": {
+      "additionalProperties": false,
+      "properties": {
+        "chunk_size": {
+          "default": 1000,
+          "exclusiveMinimum": 0,
+          "title": "Chunk Size",
+          "type": "integer"
+        },
+        "completed_chunks": {
+          "items": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "title": "Completed Chunks",
+          "type": "array"
+        },
+        "device": {
+          "anyOf": [
+            {
+              "enum": [
+                "cpu",
+                "cuda"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Device"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
+        },
+        "finished_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Finished At"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "output": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Output"
+        },
+        "started_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Started At"
+        },
+        "status": {
+          "$ref": "#/$defs/StageStatus",
+          "default": "pending"
+        },
+        "total_chunks": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Total Chunks",
+          "type": "integer"
+        }
+      },
+      "title": "StageManifest",
+      "type": "object"
+    },
+    "StageName": {
+      "enum": [
+        "frames",
+        "ball",
+        "court",
+        "players"
+      ],
+      "title": "StageName",
+      "type": "string"
+    },
+    "StageStatus": {
+      "enum": [
+        "pending",
+        "running",
+        "done",
+        "failed"
+      ],
+      "title": "StageStatus",
+      "type": "string"
+    },
+    "VideoInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "fps": {
+          "exclusiveMinimum": 0,
+          "title": "Fps",
+          "type": "number"
+        },
+        "frame_count": {
+          "minimum": 0,
+          "title": "Frame Count",
+          "type": "integer"
+        },
+        "height": {
+          "exclusiveMinimum": 0,
+          "title": "Height",
+          "type": "integer"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "width": {
+          "exclusiveMinimum": 0,
+          "title": "Width",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path",
+        "fps",
+        "frame_count",
+        "width",
+        "height"
+      ],
+      "title": "VideoInfo",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "match_id": {
+      "exclusiveMinimum": 0,
+      "title": "Match Id",
+      "type": "integer"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "stages": {
+      "additionalProperties": {
+        "$ref": "#/$defs/StageManifest"
+      },
+      "propertyNames": {
+        "$ref": "#/$defs/StageName"
+      },
+      "title": "Stages",
+      "type": "object"
+    },
+    "updated_at": {
+      "format": "date-time",
+      "title": "Updated At",
+      "type": "string"
+    },
+    "video": {
+      "$ref": "#/$defs/VideoInfo"
+    }
+  },
+  "required": [
+    "match_id",
+    "video"
+  ],
+  "title": "RunManifest",
+  "type": "object"
+}

@@ -1,0 +1,14 @@
+# Core backend dependencies (pinned to the versions tested in this project).
+# Install:  .venv\Scripts\python -m pip install -r backend\requirements.txt
+# Heavy vision packages (torch, ultralytics, catboost) are added in requirements-vision.txt from Module 2.
+fastapi==0.143.0
+uvicorn[standard]==0.54.0
+python-multipart==0.0.32
+SQLAlchemy==2.0.54
+alembic==1.20.0
+python-dotenv==1.2.4
+pydantic==2.14.1
+numpy==2.2.6
+pandas==2.3.3
+pyarrow==25.0.1
+opencv-python==5.0.0.93

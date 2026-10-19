@@ -1,0 +1,186 @@
+{
+  "$defs": {
+    "MatchPhase": {
+      "enum": [
+        "not_started",
+        "in_progress",
+        "tiebreak",
+        "finished"
+      ],
+      "title": "MatchPhase",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "after_event_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "After Event Id"
+    },
+    "best_of": {
+      "default": 3,
+      "enum": [
+        3,
+        5
+      ],
+      "title": "Best Of",
+      "type": "integer"
+    },
+    "completed_sets": {
+      "items": {
+        "maxItems": 2,
+        "minItems": 2,
+        "prefixItems": [
+          {
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "minimum": 0,
+            "type": "integer"
+          }
+        ],
+        "type": "array"
+      },
+      "title": "Completed Sets",
+      "type": "array"
+    },
+    "games": {
+      "maxItems": 2,
+      "minItems": 2,
+      "prefixItems": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "minimum": 0,
+          "type": "integer"
+        }
+      ],
+      "title": "Games",
+      "type": "array"
+    },
+    "match_id": {
+      "exclusiveMinimum": 0,
+      "title": "Match Id",
+      "type": "integer"
+    },
+    "phase": {
+      "$ref": "#/$defs/MatchPhase"
+    },
+    "point_display": {
+      "maxItems": 2,
+      "minItems": 2,
+      "prefixItems": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "title": "Point Display",
+      "type": "array"
+    },
+    "points": {
+      "maxItems": 2,
+      "minItems": 2,
+      "prefixItems": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "minimum": 0,
+          "type": "integer"
+        }
+      ],
+      "title": "Points",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "serve_number": {
+      "enum": [
+        1,
+        2
+      ],
+      "title": "Serve Number",
+      "type": "integer"
+    },
+    "serve_side": {
+      "enum": [
+        "deuce",
+        "ad"
+      ],
+      "title": "Serve Side",
+      "type": "string"
+    },
+    "server": {
+      "enum": [
+        1,
+        2
+      ],
+      "title": "Server",
+      "type": "integer"
+    },
+    "sets_won": {
+      "maxItems": 2,
+      "minItems": 2,
+      "prefixItems": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "minimum": 0,
+          "type": "integer"
+        }
+      ],
+      "title": "Sets Won",
+      "type": "array"
+    },
+    "winner": {
+      "anyOf": [
+        {
+          "enum": [
+            1,
+            2
+          ],
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Winner"
+    }
+  },
+  "required": [
+    "match_id",
+    "points",
+    "point_display",
+    "games",
+    "sets_won",
+    "server",
+    "serve_number",
+    "serve_side",
+    "phase"
+  ],
+  "title": "GameState",
+  "type": "object"
+}

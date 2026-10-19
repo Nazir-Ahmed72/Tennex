@@ -1,0 +1,35 @@
+# Secrets and local config
+.env
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+# Node
+node_modules/
+frontend/dist/
+coverage/
+
+# Large / generated data: raw video, tracks, media and model weights stay out of git.
+# Only small derived files (labels, evaluation results) are committed, inside the folders below.
+data/*
+!data/.gitkeep
+!data/labels/
+models/*
+!models/.gitkeep
+!models/README.md
+logs/
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+
+# Cloned reference repos (TennisProject, TrackNet, TennisCourtDetector)
+third_party/
+.venv-vision/

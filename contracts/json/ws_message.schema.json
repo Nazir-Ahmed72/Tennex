@@ -1,0 +1,49 @@
+{
+  "$defs": {
+    "MessageType": {
+      "enum": [
+        "status",
+        "progress",
+        "event",
+        "score",
+        "commentary",
+        "error"
+      ],
+      "title": "MessageType",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "match_id": {
+      "exclusiveMinimum": 0,
+      "title": "Match Id",
+      "type": "integer"
+    },
+    "payload": {
+      "additionalProperties": true,
+      "title": "Payload",
+      "type": "object"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "ts": {
+      "format": "date-time",
+      "title": "Ts",
+      "type": "string"
+    },
+    "type": {
+      "$ref": "#/$defs/MessageType"
+    }
+  },
+  "required": [
+    "type",
+    "match_id"
+  ],
+  "title": "WsMessage",
+  "type": "object"
+}

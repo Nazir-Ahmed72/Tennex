@@ -1,0 +1,409 @@
+{
+  "schema_version": 1,
+  "tracks": {
+    "ball": {
+      "columns": [
+        {
+          "name": "frame_idx",
+          "nullable": false,
+          "type": "int32"
+        },
+        {
+          "name": "t_ms",
+          "nullable": false,
+          "type": "int64"
+        },
+        {
+          "name": "x",
+          "nullable": true,
+          "type": "float"
+        },
+        {
+          "name": "y",
+          "nullable": true,
+          "type": "float"
+        },
+        {
+          "name": "visible",
+          "nullable": false,
+          "type": "bool"
+        },
+        {
+          "name": "interpolated",
+          "nullable": false,
+          "type": "bool"
+        },
+        {
+          "name": "confidence",
+          "nullable": true,
+          "type": "float"
+        },
+        {
+          "name": "vx",
+          "nullable": true,
+          "type": "float"
+        },
+        {
+          "name": "vy",
+          "nullable": true,
+          "type": "float"
+        },
+        {
+          "name": "speed",
+          "nullable": true,
+          "type": "float"
+        },
+        {
+          "name": "is_bounce",
+          "nullable": false,
+          "type": "bool"
+        },
+        {
+          "name": "bounce_prob",
+          "nullable": true,
+          "type": "float"
+        }
+      ],
+      "row_key": [
+        "frame_idx"
+      ]
+    },
+    "court": {
+      "columns": [
+        {
+          "name": "frame_idx",
+          "nullable": false,
+          "type": "int32"
+        },
+        {
+          "name": "t_ms",
+          "nullable": false,
+          "type": "int64"
+        },
+        {
+          "name": "valid",
+          "nullable": false,
+          "type": "bool"
+        },
+        {
+          "name": "kp00_x",
+          "nullable": true,
+          "type": "float"
+        },
+        {
+          "name": "kp00_y",
+          "nullable": true,
+          "type": "float"
+        },
+        {
+          "name": "kp01_x",
+          "nullable": true,
+          "type": "float"
+        },
+        {
+          "name": "kp01_y",
+          "nullable": true,
+          "type": "float"
+        },
+        {
+          "name": "kp02_x",
+          "nullable": true,
+          "type": "float"
+        },
+        {
+          "name": "kp02_y",
+          "nullable": true,
+          "type": "float"
+        },
+        {
+          "name": "kp03_x",
+          "nullable": true,
+          "type": "float"
+        },
+        {
+          "name": "kp03_y",
+          "nullable": true,
+          "type": "float"
+        },
+        {
+          "name": "kp04_x",
+          "nullable": true,
+          "type": "float"
+        },
+        {
+          "name": "kp04_y",
+          "nullable": true,
+          "type": "float"
+        },
+        {
+          "name": "kp05_x",
+          "nullable": true,
+          "type": "float"
+        },
+        {
+          "name": "kp05_y",
+          "nullable": true,
+          "type": "float"
+        },
+        {
+          "name": "kp06_x",
+          "nullable": true,
+          "type": "float"
+        },
+        {
+          "name": "kp06_y",
+          "nullable": true,
+          "type": "float"
+        },
+        {
+          "name": "kp07_x",
+          "nullable": true,
+          "type": "float"
+        },
+        {
+          "name": "kp07_y",
+          "nullable": true,
+          "type": "float"
+        },
+        {
+          "name": "kp08_x",
+          "nullable": true,
+          "type": "float"
+        },
+        {
+          "name": "kp08_y",
+          "nullable": true,
+          "type": "float"
+        },
+        {
+          "name": "kp09_x",
+          "nullable": true,
+          "type": "float"
+        },
+        {
+          "name": "kp09_y",
+          "nullable": true,
+          "type": "float"
+        },
+        {
+          "name": "kp10_x",
+          "nullable": true,
+          "type": "float"
+        },
+        {
+          "name": "kp10_y",
+          "nullable": true,
+          "type": "float"
+        },
+        {
+          "name": "kp11_x",
+          "nullable": true,
+          "type": "float"
+        },
+        {
+          "name": "kp11_y",
+          "nullable": true,
+          "type": "float"
+        },
+        {
+          "name": "kp12_x",
+          "nullable": true,
+          "type": "float"
+        },
+        {
+          "name": "kp12_y",
+          "nullable": true,
+          "type": "float"
+        },
+        {
+          "name": "kp13_x",
+          "nullable": true,
+          "type": "float"
+        },
+        {
+          "name": "kp13_y",
+          "nullable": true,
+          "type": "float"
+        },
+        {
+          "name": "h00",
+          "nullable": true,
+          "type": "double"
+        },
+        {
+          "name": "h01",
+          "nullable": true,
+          "type": "double"
+        },
+        {
+          "name": "h02",
+          "nullable": true,
+          "type": "double"
+        },
+        {
+          "name": "h10",
+          "nullable": true,
+          "type": "double"
+        },
+        {
+          "name": "h11",
+          "nullable": true,
+          "type": "double"
+        },
+        {
+          "name": "h12",
+          "nullable": true,
+          "type": "double"
+        },
+        {
+          "name": "h20",
+          "nullable": true,
+          "type": "double"
+        },
+        {
+          "name": "h21",
+          "nullable": true,
+          "type": "double"
+        },
+        {
+          "name": "h22",
+          "nullable": true,
+          "type": "double"
+        },
+        {
+          "name": "reproj_error_px",
+          "nullable": true,
+          "type": "float"
+        },
+        {
+          "name": "net_x1",
+          "nullable": true,
+          "type": "float"
+        },
+        {
+          "name": "net_y1",
+          "nullable": true,
+          "type": "float"
+        },
+        {
+          "name": "net_x2",
+          "nullable": true,
+          "type": "float"
+        },
+        {
+          "name": "net_y2",
+          "nullable": true,
+          "type": "float"
+        }
+      ],
+      "row_key": [
+        "frame_idx"
+      ]
+    },
+    "frames": {
+      "columns": [
+        {
+          "name": "frame_idx",
+          "nullable": false,
+          "type": "int32"
+        },
+        {
+          "name": "t_ms",
+          "nullable": false,
+          "type": "int64"
+        },
+        {
+          "name": "segment_id",
+          "nullable": false,
+          "type": "int32"
+        },
+        {
+          "name": "is_cut",
+          "nullable": false,
+          "type": "bool"
+        }
+      ],
+      "row_key": [
+        "frame_idx"
+      ]
+    },
+    "players": {
+      "columns": [
+        {
+          "name": "frame_idx",
+          "nullable": false,
+          "type": "int32"
+        },
+        {
+          "name": "t_ms",
+          "nullable": false,
+          "type": "int64"
+        },
+        {
+          "name": "player_id",
+          "nullable": false,
+          "type": "int8"
+        },
+        {
+          "name": "track_id",
+          "nullable": true,
+          "type": "int32"
+        },
+        {
+          "name": "x1",
+          "nullable": false,
+          "type": "float"
+        },
+        {
+          "name": "y1",
+          "nullable": false,
+          "type": "float"
+        },
+        {
+          "name": "x2",
+          "nullable": false,
+          "type": "float"
+        },
+        {
+          "name": "y2",
+          "nullable": false,
+          "type": "float"
+        },
+        {
+          "name": "cx",
+          "nullable": false,
+          "type": "float"
+        },
+        {
+          "name": "cy",
+          "nullable": false,
+          "type": "float"
+        },
+        {
+          "name": "court_x",
+          "nullable": true,
+          "type": "float"
+        },
+        {
+          "name": "court_y",
+          "nullable": true,
+          "type": "float"
+        },
+        {
+          "name": "court_half",
+          "nullable": true,
+          "type": "string"
+        },
+        {
+          "name": "confidence",
+          "nullable": true,
+          "type": "float"
+        }
+      ],
+      "row_key": [
+        "frame_idx",
+        "player_id"
+      ]
+    }
+  }
+}

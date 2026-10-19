@@ -1,0 +1,23 @@
+# Vision stack (Modules 1-4): runs the models, so it lives in its own environment.
+# Kept separate from requirements.txt because TennisProject's code needs numpy 1.x
+# (it uses np.Inf), while the web backend is pinned to numpy 2.
+# Install (CPU):
+#   python -m venv .venv-vision
+#   .venv-vision\Scripts\python -m pip install -r backend\requirements-vision.txt
+# On Colab / a CUDA machine, install the CUDA build of torch/torchvision first.
+# Also needs the TennisProject clone (see backend/app/pipeline/third_party.py).
+numpy==1.26.4
+pandas==2.3.3
+pyarrow==25.0.1
+pydantic==2.14.1
+python-dotenv==1.2.4
+opencv-python==4.11.0.86
+scipy==1.15.3
+sympy==1.14.0
+torch==2.14.1
+torchvision==0.29.1
+catboost==1.2.10
+scenedetect==0.6.1
+tqdm==4.70.1
+ultralytics==8.4.177
+lap==0.5.13

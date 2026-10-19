@@ -1,0 +1,84 @@
+{
+  "$defs": {
+    "EventType": {
+      "enum": [
+        "ace",
+        "fault",
+        "double_fault",
+        "net_fault",
+        "let",
+        "winner",
+        "unforced_error",
+        "in_out_call"
+      ],
+      "title": "EventType",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "A candidate event that the gatekeeper refused (Module 6 FE-10, FE-11).",
+  "properties": {
+    "candidate_type": {
+      "$ref": "#/$defs/EventType"
+    },
+    "failed_checks": {
+      "items": {
+        "enum": [
+          "timing",
+          "ball_continuity",
+          "player_presence"
+        ],
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Failed Checks",
+      "type": "array"
+    },
+    "frame_idx": {
+      "minimum": 0,
+      "title": "Frame Idx",
+      "type": "integer"
+    },
+    "match_id": {
+      "exclusiveMinimum": 0,
+      "title": "Match Id",
+      "type": "integer"
+    },
+    "measurements": {
+      "additionalProperties": {
+        "type": "number"
+      },
+      "title": "Measurements",
+      "type": "object"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "t_ms": {
+      "minimum": 0,
+      "title": "T Ms",
+      "type": "integer"
+    },
+    "thresholds": {
+      "additionalProperties": {
+        "type": "number"
+      },
+      "title": "Thresholds",
+      "type": "object"
+    }
+  },
+  "required": [
+    "match_id",
+    "candidate_type",
+    "frame_idx",
+    "t_ms",
+    "failed_checks",
+    "measurements",
+    "thresholds"
+  ],
+  "title": "GateRejection",
+  "type": "object"
+}

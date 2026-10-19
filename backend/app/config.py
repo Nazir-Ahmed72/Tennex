@@ -1,0 +1,111 @@
+"""Application settings, read from environment variables and the .env file.
+
+All configuration lives here so that no other module reads os.environ directly.
+Relative paths in .env are resolved against the repository root, so the app
+behaves the same no matter which folder it is started from.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Mapping
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+# backend/app/config.py -> parents[2] is the repository root.
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+VALID_DEVICES = ("auto", "cpu", "cuda")
+VALID_TTS_ENGINES = ("coqui", "elevenlabs")
+
+
+@dataclass(frozen=True)
+class Settings:
+    database_url: str
+    data_dir: Path
+    models_dir: Path
+    log_dir: Path
+    log_level: str
+    device: str
+    cors_origins: tuple[str, ...]
+    anthropic_api_key: str
+    anthropic_commentary_model: str
+    anthropic_report_model: str
+    groq_api_key: str
+    groq_model: str
+    tts_engine: str
+    elevenlabs_api_key: str
+    elevenlabs_voice_id: str
+
+
+def _resolve_path(value: str, root: Path) -> Path:
+    path = Path(value)
+    return path if path.is_absolute() else (root / path).resolve()
+
+
+def _resolve_sqlite_url(url: str, root: Path) -> str:
+    """Make a relative SQLite path absolute.
+
+    SQLite would otherwise create the file relative to the current working
+    directory, which gives a different database depending on where uvicorn,
+    pytest or alembic was started.
+    """
+    prefix = "sqlite:///"
+    if not url.startswith(prefix):
+        return url
+    db_path = url[len(prefix):]
+    if db_path in ("", ":memory:") or Path(db_path).is_absolute():
+        return url
+    return prefix + (root / db_path).resolve().as_posix()
+
+
+def load_settings(env: Mapping[str, str] | None = None, root: Path = REPO_ROOT) -> Settings:
+    """Build a Settings object.
+
+    Pass ``env`` to build settings from a plain dict (used by tests). When it is
+    None, the .env file is loaded into the process environment first; values
+    already set in the real environment win over the file.
+    """
+    if env is None:
+        load_dotenv(root / ".env", override=False)
+        env = os.environ
+
+    def get(name: str, default: str = "") -> str:
+        return env.get(name, default).strip()
+
+    device = get("DEVICE", "auto").lower()
+    if device not in VALID_DEVICES:
+        raise ValueError(f"DEVICE must be one of {VALID_DEVICES}, got {device!r}")
+
+    tts_engine = get("TTS_ENGINE", "coqui").lower()
+    if tts_engine not in VALID_TTS_ENGINES:
+        raise ValueError(f"TTS_ENGINE must be one of {VALID_TTS_ENGINES}, got {tts_engine!r}")
+
+    origins = tuple(o.strip() for o in get("CORS_ORIGINS", "http://localhost:5173").split(",") if o.strip())
+
+    return Settings(
+        database_url=_resolve_sqlite_url(get("DATABASE_URL", "sqlite:///data/tennex.db"), root),
+        data_dir=_resolve_path(get("DATA_DIR", "data"), root),
+        models_dir=_resolve_path(get("MODELS_DIR", "models"), root),
+        log_dir=_resolve_path(get("LOG_DIR", "logs"), root),
+        log_level=get("LOG_LEVEL", "INFO").upper(),
+        device=device,
+        cors_origins=origins,
+        anthropic_api_key=get("ANTHROPIC_API_KEY"),
+        anthropic_commentary_model=get("ANTHROPIC_COMMENTARY_MODEL"),
+        anthropic_report_model=get("ANTHROPIC_REPORT_MODEL"),
+        groq_api_key=get("GROQ_API_KEY"),
+        groq_model=get("GROQ_MODEL"),
+        tts_engine=tts_engine,
+        elevenlabs_api_key=get("ELEVENLABS_API_KEY"),
+        elevenlabs_voice_id=get("ELEVENLABS_VOICE_ID"),
+    )
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """The settings used by the running app (loaded once)."""
+    return load_settings()

@@ -1,0 +1,229 @@
+{
+  "$defs": {
+    "EventSource": {
+      "enum": [
+        "detector",
+        "manual"
+      ],
+      "title": "EventSource",
+      "type": "string"
+    },
+    "EventType": {
+      "enum": [
+        "ace",
+        "fault",
+        "double_fault",
+        "net_fault",
+        "let",
+        "winner",
+        "unforced_error",
+        "in_out_call"
+      ],
+      "title": "EventType",
+      "type": "string"
+    },
+    "Point2D": {
+      "additionalProperties": false,
+      "properties": {
+        "x": {
+          "title": "X",
+          "type": "number"
+        },
+        "y": {
+          "title": "Y",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y"
+      ],
+      "title": "Point2D",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "call": {
+      "anyOf": [
+        {
+          "enum": [
+            "in",
+            "out"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Call"
+    },
+    "confidence": {
+      "anyOf": [
+        {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Confidence"
+    },
+    "details": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "integer"
+          },
+          {
+            "type": "string"
+          },
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "title": "Details",
+      "type": "object"
+    },
+    "ends_point": {
+      "default": false,
+      "title": "Ends Point",
+      "type": "boolean"
+    },
+    "event_id": {
+      "minLength": 1,
+      "title": "Event Id",
+      "type": "string"
+    },
+    "frame_idx": {
+      "minimum": 0,
+      "title": "Frame Idx",
+      "type": "integer"
+    },
+    "location_m": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Point2D"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "location_px": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Point2D"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "match_id": {
+      "exclusiveMinimum": 0,
+      "title": "Match Id",
+      "type": "integer"
+    },
+    "player_id": {
+      "anyOf": [
+        {
+          "enum": [
+            1,
+            2
+          ],
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Player Id"
+    },
+    "point_winner": {
+      "anyOf": [
+        {
+          "enum": [
+            1,
+            2
+          ],
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Point Winner"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "serve_number": {
+      "anyOf": [
+        {
+          "enum": [
+            1,
+            2
+          ],
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Serve Number"
+    },
+    "source": {
+      "$ref": "#/$defs/EventSource",
+      "default": "detector"
+    },
+    "supersedes": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Supersedes"
+    },
+    "t_ms": {
+      "minimum": 0,
+      "title": "T Ms",
+      "type": "integer"
+    },
+    "type": {
+      "$ref": "#/$defs/EventType"
+    }
+  },
+  "required": [
+    "match_id",
+    "type",
+    "frame_idx",
+    "t_ms"
+  ],
+  "title": "Event",
+  "type": "object"
+}
