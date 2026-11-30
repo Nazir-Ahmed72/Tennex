@@ -1,8 +1,9 @@
+from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, inspect, text
 
 from app.db import session as db_session
 from app.db.base import Base
-from app.db.migrate import upgrade_to_head
+from app.db.migrate import alembic_config, upgrade_to_head
 from app.db.models import Match, MatchStatus
 
 
@@ -11,12 +12,14 @@ def test_migrations_create_tables_matching_models(db_url: str):
     engine = create_engine(db_url)
     try:
         insp = inspect(engine)
-        assert "matches" in insp.get_table_names()
-        migrated = {c["name"] for c in insp.get_columns("matches")}
-        modelled = {c.name for c in Base.metadata.tables["matches"].columns}
-        assert migrated == modelled
+        assert set(Base.metadata.tables) <= set(insp.get_table_names())
+        for name, table in Base.metadata.tables.items():
+            migrated = {c["name"] for c in insp.get_columns(name)}
+            modelled = {c.name for c in table.columns}
+            assert migrated == modelled, name
+        head = ScriptDirectory.from_config(alembic_config()).get_current_head()
         with engine.connect() as conn:
-            assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0001"
+            assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == head
     finally:
         engine.dispose()
 
