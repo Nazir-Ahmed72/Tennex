@@ -20,6 +20,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 VALID_DEVICES = ("auto", "cpu", "cuda")
 VALID_TTS_ENGINES = ("coqui", "elevenlabs")
+# SEC-6: a session ends after 30 minutes without activity; the client renews its token while active.
+DEFAULT_JWT_EXPIRE_MINUTES = 30
 
 
 @dataclass(frozen=True)
@@ -31,6 +33,8 @@ class Settings:
     log_level: str
     device: str
     cors_origins: tuple[str, ...]
+    jwt_secret: str
+    jwt_expire_minutes: int
     anthropic_api_key: str
     anthropic_commentary_model: str
     anthropic_report_model: str
@@ -84,6 +88,10 @@ def load_settings(env: Mapping[str, str] | None = None, root: Path = REPO_ROOT) 
     if tts_engine not in VALID_TTS_ENGINES:
         raise ValueError(f"TTS_ENGINE must be one of {VALID_TTS_ENGINES}, got {tts_engine!r}")
 
+    expire_text = get("JWT_EXPIRE_MINUTES", str(DEFAULT_JWT_EXPIRE_MINUTES))
+    if not expire_text.isdigit() or int(expire_text) <= 0:
+        raise ValueError(f"JWT_EXPIRE_MINUTES must be a positive whole number, got {expire_text!r}")
+
     origins = tuple(o.strip() for o in get("CORS_ORIGINS", "http://localhost:5173").split(",") if o.strip())
 
     return Settings(
@@ -94,6 +102,10 @@ def load_settings(env: Mapping[str, str] | None = None, root: Path = REPO_ROOT) 
         log_level=get("LOG_LEVEL", "INFO").upper(),
         device=device,
         cors_origins=origins,
+        # Empty is allowed here so the CLI pipeline runs without it; the API refuses to start
+        # without a strong secret (app.security.check_jwt_secret).
+        jwt_secret=get("JWT_SECRET"),
+        jwt_expire_minutes=int(expire_text),
         anthropic_api_key=get("ANTHROPIC_API_KEY"),
         anthropic_commentary_model=get("ANTHROPIC_COMMENTARY_MODEL"),
         anthropic_report_model=get("ANTHROPIC_REPORT_MODEL"),

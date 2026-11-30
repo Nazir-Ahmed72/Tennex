@@ -4,7 +4,7 @@ Single place that records what is built, what remains and what was decided. Read
 session and update it after every step (date, what changed, test result). Requirements live in
 docs/Tennex_SRS.pdf and docs/Tennex_Scope.pdf; module numbers follow the scope (1-11).
 
-Last full code review: 2026-11-30. Unit tests: 150 passed, 1 skipped (matplotlib not installed).
+Last full code review: 2026-11-30. Unit tests: 239 passed, 1 skipped (matplotlib not installed).
 
 ## How the pipeline runs today
 
@@ -33,7 +33,7 @@ heavy runs go to Colab T4 (notebooks/).
 | 6 Event engine | Implemented, low recall | Ace, fault, double fault, net fault, winner, unforced error, gatekeeper, in/out with uncertainty and close_call flag. Missing: LET/net contact, in_out_call emission, replay/non-play filter. Match 6 (90 s): 1 event. |
 | 7 Commentary | Not started (deferred) | Only config keys (Anthropic and Groq). |
 | 8 TTS | Not started (deferred) | Only config keys (Coqui, ElevenLabs). |
-| 9 Web app | In progress | Phase 1 done: DB schema (users, tournaments, jobs, events, game_states, settings) in migration 0002. No FastAPI app, frontend or auth yet. |
+| 9 Web app | In progress | Phase 1 done: DB schema (migration 0002). Phase 2 done: FastAPI app factory, JWT auth (sign-up, sign-in with lockout, me, refresh), admin approvals, role and ownership checks, create_admin CLI. Next: upload and matches API (Phase 3). No frontend yet. |
 | 10 PDF report | Not started | |
 | 11 Highlights | Not started | Includes auto-zoom close-call replay. |
 | Evaluation TS-1..14 | Not started | No labels, no evaluate script. |
@@ -54,6 +54,27 @@ organisation (FR2.1), status deactivated (FR1.3, FR14.4, SEC-3), failed_login_co
 (SEC-5, FR22.4), rejected_at (FR14.3), matches.round + match_date (FR6.3, FR6.4).
 Job queue decision (agreed 2026-11-30): one job runs at a time, global FIFO (FR17.1, FR6.6), not
 one per match.
+
+## Web API
+
+Start from backend/: `..\.venv\Scripts\uvicorn app.main:create_app --factory --reload`. It migrates the
+database on start and refuses to start without a JWT_SECRET of 32+ characters. Code: app/main.py,
+app/api/ (deps, errors, schemas, routes/), app/security.py, app/accounts.py, scripts/create_admin.py.
+
+| Endpoint | Who | Requirement |
+|---|---|---|
+| GET /api/health | anyone | 503 if the database is down |
+| POST /api/auth/register | visitor | FR2, FR22.1: account Pending; roles general/coach/broadcaster/organizer only (FR2.2) |
+| POST /api/auth/login | visitor | FR1.1-1.3, FR22.2-22.5: username or email; generic error; status shown only after a correct password; 5 failures lock 15 min (SEC-5) |
+| GET /api/auth/me, POST /api/auth/refresh | signed in | token lasts 30 min; the client refreshes while active (SEC-6) |
+| GET /api/admin/users?status=&role=&q= | admin | FR14.1, FR14.5; oldest first |
+| POST /api/admin/users/{id}/approve, /reject | admin | FR14.2, FR14.3, FR22.6; Pending only, else 409 |
+| GET /api/matches/{id} | owner or admin | SEC-1, FR22.7; anyone else gets the same 404 as a missing match (FR22.8) |
+
+Errors are `{"detail": {"code", "message"}}`. A wrong role gets 403 "You don't have permission to
+view this page" (FR22.11); 422 validation errors name every invalid field (USE-3). The account is
+re-read on every request, so deactivation takes effect at once. Not built yet (FR14.4): change
+account type, deactivate/reactivate, admin password reset, admin creating further admins.
 
 ## Architecture refinements (agreed 2026-11-30)
 
@@ -96,3 +117,10 @@ Constraint: pretrained models only, no fine-tuning.
   in requirements.txt. Applied to local PostgreSQL (upgrade, downgrade to 0001, upgrade again: OK).
   Tests: 150 passed, 1 skipped (16 new in test_db_schema.py; test_db checks every table against the
   migration head).
+- 2026-12-01: Phase 2 (refinement 5; Module 9 FE-11, FE-12, FE-17; SEC-1..SEC-6). FastAPI factory
+  with CORS, logging, migrate on start, /api/health. PyJWT + bcrypt auth: register, login with
+  lockout, me, refresh. Dependencies get_current_user, require_role, get_owned_match. Admin user
+  list/approve/reject. scripts/create_admin.py. JWT_SECRET/JWT_EXPIRE_MINUTES in config and
+  .env.example; PyJWT and bcrypt in requirements.txt. Smoke-tested with uvicorn on local PostgreSQL.
+  Tests: 239 passed, 1 skipped (89 new in test_api_auth, test_api_access, test_security,
+  test_create_admin; one checks that the API never imports torch, ultralytics or catboost).

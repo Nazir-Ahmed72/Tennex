@@ -35,7 +35,7 @@ Final Year Project, COMSATS University. Requirements: [SRS](docs/Tennex_SRS.pdf)
 | 4 Player detection + tracking | Done |
 | 5 Scoring state machine (ITF rules, tiebreaks) | Done |
 | 6 Event engine (serve faults, aces, winners, errors, in/out) | Implemented, recall still low |
-| 9 Web app (FastAPI + React) | In progress: database schema done; API, auth and UI next |
+| 9 Web app (FastAPI + React) | In progress: database, API, sign-in and account approvals done; upload, worker and UI next |
 | 7 Commentary, 8 Text-to-speech, 10 PDF report, 11 Highlights | Planned |
 
 The pipeline currently runs from the command line. [PROGRESS.md](PROGRESS.md) has the detailed
@@ -169,6 +169,14 @@ Then edit `.env`. The main keys:
 | `DATA_DIR`, `MODELS_DIR`, `LOG_DIR` | folders, relative to the repository root |
 | `DEVICE` | `auto`, `cpu` or `cuda` |
 | `CORS_ORIGINS` | origins allowed to call the API (the Vite dev server) |
+| `JWT_SECRET` | signs the login tokens: at least 32 random characters (generate it as shown below) |
+| `JWT_EXPIRE_MINUTES` | a session ends after this many minutes without activity (default 30) |
+
+Generate a `JWT_SECRET` with:
+
+```powershell
+.venv\Scripts\python -c "import secrets; print(secrets.token_urlsafe(48))"
+```
 
 `.env` is never committed. The commentary and voice keys (Anthropic, Groq, ElevenLabs) are for
 later modules and can stay empty.
@@ -180,6 +188,25 @@ cd backend
 ..\.venv\Scripts\alembic upgrade head
 cd ..
 ```
+
+### 8. Create the first administrator
+
+```powershell
+.venv\Scripts\python scripts\create_admin.py --email you@example.com --username admin --full-name "Your Name"
+```
+
+The script asks for the password twice. Everyone else signs up in the app and waits for this
+administrator to approve them.
+
+### 9. Start the API
+
+```powershell
+cd backend
+..\.venv\Scripts\uvicorn app.main:create_app --factory --reload
+```
+
+The API applies any pending migrations when it starts. Check it at
+<http://127.0.0.1:8000/api/health>; the interactive API docs are at <http://127.0.0.1:8000/docs>.
 
 ## Running the pipeline
 
