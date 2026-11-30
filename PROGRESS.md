@@ -4,7 +4,7 @@ Single place that records what is built, what remains and what was decided. Read
 session and update it after every step (date, what changed, test result). Requirements live in
 docs/Tennex_SRS.pdf and docs/Tennex_Scope.pdf; module numbers follow the scope (1-11).
 
-Last full code review: 2026-11-30. Unit tests: 239 passed, 1 skipped (matplotlib not installed).
+Last full code review: 2026-11-30. Unit tests: 306 passed, 1 skipped (matplotlib not installed).
 
 ## How the pipeline runs today
 
@@ -33,7 +33,7 @@ heavy runs go to Colab T4 (notebooks/).
 | 6 Event engine | Implemented, low recall | Ace, fault, double fault, net fault, winner, unforced error, gatekeeper, in/out with uncertainty and close_call flag. Missing: LET/net contact, in_out_call emission, replay/non-play filter. Match 6 (90 s): 1 event. |
 | 7 Commentary | Not started (deferred) | Only config keys (Anthropic and Groq). |
 | 8 TTS | Not started (deferred) | Only config keys (Coqui, ElevenLabs). |
-| 9 Web app | In progress | Phase 1 done: DB schema (migration 0002). Phase 2 done: FastAPI app factory, JWT auth (sign-up, sign-in with lockout, me, refresh), admin approvals, role and ownership checks, create_admin CLI. Next: upload and matches API (Phase 3). No frontend yet. |
+| 9 Web app | In progress | Phase 1 done: DB schema (migration 0002). Phase 2 done: FastAPI app factory, JWT auth (sign-up, sign-in with lockout, me, refresh), admin approvals, role and ownership checks, create_admin CLI. Phase 3 done: upload (streamed, MP4 <= 4 GB, OpenCV check, job queued), own/admin/public lists, delete, events, game states, video and overlay with Range. Next: worker + orchestrator (Phase 4); uploads stay queued until then. No frontend yet. |
 | 10 PDF report | Not started | |
 | 11 Highlights | Not started | Includes auto-zoom close-call replay. |
 | Evaluation TS-1..14 | Not started | No labels, no evaluate script. |
@@ -69,7 +69,25 @@ app/api/ (deps, errors, schemas, routes/), app/security.py, app/accounts.py, scr
 | GET /api/auth/me, POST /api/auth/refresh | signed in | token lasts 30 min; the client refreshes while active (SEC-6) |
 | GET /api/admin/users?status=&role=&q= | admin | FR14.1, FR14.5; oldest first |
 | POST /api/admin/users/{id}/approve, /reject | admin | FR14.2, FR14.3, FR22.6; Pending only, else 409 |
+| POST /api/matches (multipart) | signed in | FR6.1-6.6, SEC-10: video (.mp4, <= 4 GB, must decode in OpenCV), player1/2_name (2-60, required), title (default "P1 vs P2"), surface, best_of 3/5, match_date (not future), tournament_id + round (organizer's own tournament, or admin) |
+| GET /api/matches?q=&status= | signed in | FR5.1-5.3, FR1.4: own matches, admin all; search title/players; newest first |
+| GET /api/matches/public?q= | anyone | FR3, FR22.9, FR22.10: visibility public only; no owner or error fields |
 | GET /api/matches/{id} | owner or admin | SEC-1, FR22.7; anyone else gets the same 404 as a missing match (FR22.8) |
+| DELETE /api/matches/{id} | owner or admin | DB cascade + storage.delete_match_files; 409 while its job is running |
+| GET /api/matches/{id}/events | owner or admin | Event contracts by t_ms; events replaced by a manual correction left out |
+| GET /api/matches/{id}/game_states | owner or admin | [{t_ms, state: GameState}] by t_ms |
+| GET /api/matches/{id}/video, /overlay | owner or admin | FileResponse with HTTP Range (206/416), path must stay inside DATA_DIR |
+
+Upload details: the file is copied 1 MB at a time to data/raw/<id>/video.mp4 (written as .part and
+renamed after the OpenCV check; the original name is kept in source_uri). fps, size and an
+estimated duration come from the header; the exact frame_count is set by Module 1 in the worker.
+The match is created Registered, then set Queued with a queued job (app/jobs.py); nothing is
+left behind when validation fails. app/jobs.start_worker_if_idle is the Phase 4 hook (it only
+logs for now). If data/raw|tracks|media/<new id> already exists (CLI runs before the database was
+used, e.g. ids 1-6 on the dev machine), those folders are moved to data/orphans/<area>_<id>_<time>
+so old tracks are never resumed as if they belonged to the new upload.
+Public viewing of a match's video, events and score without sign-in (FR4, FR22.9) is not built:
+every per-match endpoint is owner/admin only until the 60% milestone.
 
 Errors are `{"detail": {"code", "message"}}`. A wrong role gets 403 "You don't have permission to
 view this page" (FR22.11); 422 validation errors name every invalid field (USE-3). The account is
@@ -124,3 +142,9 @@ Constraint: pretrained models only, no fine-tuning.
   .env.example; PyJWT and bcrypt in requirements.txt. Smoke-tested with uvicorn on local PostgreSQL.
   Tests: 239 passed, 1 skipped (89 new in test_api_auth, test_api_access, test_security,
   test_create_admin; one checks that the API never imports torch, ultralytics or catboost).
+- 2026-12-01: Phase 3 (upload and matches API). POST/GET/DELETE /api/matches, /public, /events,
+  /game_states, /video and /overlay with Range; app/media.py (OpenCV header + first-frame check),
+  app/jobs.py (queue, Phase 4 hook), storage.raw_video_path/overlay_path/set_aside_leftovers.
+  Smoke test: the 10 s 720p clip uploaded through uvicorn (scratch SQLite + scratch data dir),
+  stored copy byte-identical, Range answered 206, .avi refused. Tests: 306 passed, 1 skipped
+  (67 new in test_api_matches.py, including every match endpoint x every non-admin role refused).

@@ -12,6 +12,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.contracts.game_state import GameState
 from app.db.models import EMAIL_MAX_LEN, NAME_MAX_LEN, USERNAME_MAX_LEN, UserRole, UserStatus
 from app.security import BCRYPT_MAX_PASSWORD_BYTES
 
@@ -121,6 +122,7 @@ class MatchOut(BaseModel):
 
     id: int
     title: str
+    source_uri: str | None  # original file name of an upload
     status: str
     progress: float
     error_message: str | None
@@ -140,6 +142,32 @@ class MatchOut(BaseModel):
     frame_count: int | None
     created_at: datetime
     updated_at: datetime
+
+
+class PublicMatchOut(BaseModel):
+    """What anyone may see of a published match (FR3, FR22.9): no owner, no error details."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    title: str
+    player1_name: str | None
+    player2_name: str | None
+    surface: str | None
+    best_of: int
+    match_date: date | None
+    tournament_id: int | None
+    round: str | None
+    duration_s: float | None
+    created_at: datetime
+
+
+class GameStateOut(BaseModel):
+    """A score state with the playback time it applies from, so the player can show the score
+    at any position (t_ms of the event that produced it; 0 for the start state)."""
+
+    t_ms: int
+    state: GameState
 
 
 class HealthOut(BaseModel):

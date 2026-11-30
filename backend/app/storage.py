@@ -5,18 +5,23 @@ layout below is the only place the folder structure is defined:
 
     data/raw/<match_id>/            original video
     data/tracks/<match_id>/         Parquet tracks + manifest.json (see contracts/)
-    data/media/<match_id>/          generated audio, highlights, reports
+    data/media/<match_id>/          generated audio, highlights, reports, tracks_overlay.mp4
+    data/orphans/                   folders set aside because their id was reused (set_aside_leftovers)
 """
 
 from __future__ import annotations
 
 import shutil
+from datetime import datetime, timezone
 from pathlib import Path
 
 from app.contracts.tracks import TRACK_SCHEMAS
 
 AREAS = ("raw", "tracks", "media")
 MANIFEST_NAME = "manifest.json"
+RAW_VIDEO_NAME = "video.mp4"
+OVERLAY_NAME = "tracks_overlay.mp4"
+ORPHANS_DIR = "orphans"
 
 
 def match_dir(data_dir: Path, area: str, match_id: int, create: bool = False) -> Path:
@@ -57,3 +62,34 @@ def delete_match_files(data_dir: Path, match_id: int) -> None:
     """Remove every stored file of a match (used when a match is deleted)."""
     for area in AREAS:
         shutil.rmtree(match_dir(data_dir, area, match_id), ignore_errors=True)
+
+
+def raw_video_path(data_dir: Path, match_id: int, create_dir: bool = False) -> Path:
+    """Where an uploaded video is stored: data/raw/<id>/video.mp4. A fixed name keeps user-supplied
+    file names out of paths; the original name is kept in matches.source_uri."""
+    return match_dir(data_dir, "raw", match_id, create=create_dir) / RAW_VIDEO_NAME
+
+
+def overlay_path(data_dir: Path, match_id: int) -> Path:
+    """The rendered overlay video, data/media/<id>/tracks_overlay.mp4 (scripts/render_tracks.py)."""
+    return match_dir(data_dir, "media", match_id) / OVERLAY_NAME
+
+
+def set_aside_leftovers(data_dir: Path, match_id: int) -> list[Path]:
+    """Move folders that already exist for a new match id into data/orphans/.
+
+    Matches processed from the command line before the database was used have folders under
+    ids the database has never issued. Without this, a new upload with the same id would mix its
+    files with the old run, and the resume logic would skip stages it never ran. Nothing is
+    deleted: the moved folders can still be imported (scripts/import_tracks.py).
+    """
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
+    moved = []
+    for area in AREAS:
+        folder = match_dir(data_dir, area, match_id)
+        if folder.exists():
+            target = data_dir / ORPHANS_DIR / f"{area}_{match_id}_{stamp}"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(folder), str(target))
+            moved.append(target)
+    return moved

@@ -1,22 +1,268 @@
-"""Match endpoints (SRS Module 9; SEC-1, FR22.7, FR22.8).
+"""Match upload, listing, deletion, results and video streaming (SRS Module 9; FR5, FR6, FR22.7-FR22.10,
+SEC-1, SEC-10).
 
-Phase 2 provides the single-match read that exercises the ownership rule; upload, list, delete,
-events, game states and video streaming are added in Phase 3. Every endpoint that takes a
-match id must use OwnedMatch.
+Every endpoint that takes a match id gets the match through OwnedMatch (owner or admin, others
+get 404). Only /public needs no sign-in.
 """
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+import logging
+import shutil
+from datetime import date
+from pathlib import Path
+from typing import Annotated
 
-from app.api.deps import OwnedMatch
-from app.api.schemas import MatchOut
-from app.db.models import Match
+from fastapi import APIRouter, Form, Query, Request, Response, UploadFile, status
+from fastapi.responses import FileResponse
+from sqlalchemy import Select, or_, select
+from sqlalchemy.orm import Session
+
+from app.api.deps import AppSettings, CurrentUser, DbSession, OwnedMatch
+from app.api.errors import api_error
+from app.api.schemas import GameStateOut, MatchOut, PublicMatchOut
+from app.config import Settings
+from app.contracts.events import Event
+from app.db.models import (
+    EventRow,
+    GameStateRow,
+    JobStatus,
+    Match,
+    MatchRound,
+    MatchStatus,
+    SourceType,
+    Surface,
+    Tournament,
+    User,
+    UserRole,
+    Visibility,
+)
+from app.db.records import row_to_event, row_to_state
+from app.jobs import active_job, queue_job, start_worker_if_idle
+from app.media import InvalidVideo, inspect_video
+from app.storage import delete_match_files, match_dir, overlay_path, raw_video_path, set_aside_leftovers
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/matches", tags=["matches"])
+
+# SEC-10, FR6.1: MP4 only, at most 4 GB.
+ALLOWED_EXTENSIONS = (".mp4",)
+MAX_UPLOAD_BYTES = 4 * 1024**3
+# The multipart body is a little larger than the file (form fields, boundaries).
+MULTIPART_OVERHEAD_BYTES = 1024**2
+COPY_CHUNK_BYTES = 1024**2  # the upload is copied 1 MB at a time, never held in memory
+PLAYER_NAME_MIN, PLAYER_NAME_MAX = 2, 60  # FR6.2
+VALID_BEST_OF = (3, 5)
+VIDEO_MEDIA_TYPE = "video/mp4"
+
+
+def _field_error(field: str, message: str) -> Exception:
+    """Same idea as FastAPI's 422: the response names the field (FR6.5, USE-3)."""
+    return api_error(status.HTTP_422_UNPROCESSABLE_CONTENT, "invalid_field", message, field=field)
+
+
+def _too_large() -> Exception:
+    return api_error(status.HTTP_413_CONTENT_TOO_LARGE, "file_too_large",
+                     f"The video is larger than {MAX_UPLOAD_BYTES // 1024**3} GB", field="video")
+
+
+# ---------------------------------------------------------------- upload
+
+
+def _check_tournament(db: Session, user: User, tournament_id: int | None, round_: MatchRound | None) -> None:
+    """FR6.3: only organizers assign a tournament, and only their own; admins may assign any."""
+    if tournament_id is None:
+        if round_ is not None:
+            raise _field_error("round", "A round can only be set together with a tournament")
+        return
+    if user.role not in (UserRole.ORGANIZER.value, UserRole.ADMIN.value):
+        raise _field_error("tournament_id", "Only tournament organizers can assign a tournament")
+    tournament = db.get(Tournament, tournament_id)
+    if tournament is None or (user.role != UserRole.ADMIN.value and tournament.organizer_id != user.id):
+        raise _field_error("tournament_id", "Choose one of your own tournaments")
+
+
+def _save_upload(upload: UploadFile, dest: Path) -> int:
+    """Copy the upload to dest in chunks; stop as soon as it passes the size limit."""
+    written = 0
+    with dest.open("wb") as out:
+        while chunk := upload.file.read(COPY_CHUNK_BYTES):
+            written += len(chunk)
+            if written > MAX_UPLOAD_BYTES:
+                raise _too_large()
+            out.write(chunk)
+    if written == 0:
+        raise _field_error("video", "The video file is empty")
+    return written
+
+
+def _store_video(settings: Settings, match: Match, upload: UploadFile) -> None:
+    """Write the file next to the match, check that OpenCV can decode it, then fill the metadata.
+    The file is written under a temporary name so a half-written upload is never mistaken for a video."""
+    dest = raw_video_path(settings.data_dir, match.id, create_dir=True)
+    partial = dest.with_suffix(".part")
+    _save_upload(upload, partial)
+    try:
+        check = inspect_video(partial)
+    except InvalidVideo as exc:
+        raise _field_error("video", f"{exc}. Upload an MP4 video") from None
+    partial.replace(dest)
+    match.video_path = dest.relative_to(settings.data_dir).as_posix()
+    match.fps, match.width, match.height, match.duration_s = check.fps, check.width, check.height, check.duration_s
+
+
+@router.post("", response_model=MatchOut, status_code=status.HTTP_201_CREATED)
+def upload_match(
+    request: Request,
+    user: CurrentUser,
+    db: DbSession,
+    settings: AppSettings,
+    video: UploadFile,
+    player1_name: Annotated[str, Form(min_length=PLAYER_NAME_MIN, max_length=PLAYER_NAME_MAX)],
+    player2_name: Annotated[str, Form(min_length=PLAYER_NAME_MIN, max_length=PLAYER_NAME_MAX)],
+    title: Annotated[str | None, Form(max_length=200)] = None,
+    surface: Annotated[Surface | None, Form()] = None,
+    best_of: Annotated[int, Form()] = 3,
+    tournament_id: Annotated[int | None, Form()] = None,
+    round: Annotated[MatchRound | None, Form()] = None,  # noqa: A002 (the SRS field name)
+    match_date: Annotated[date | None, Form()] = None,
+) -> Match:
+    """FR6.1-FR6.6: store the video, register its metadata and queue it for processing."""
+    if int(request.headers.get("content-length") or 0) > MAX_UPLOAD_BYTES + MULTIPART_OVERHEAD_BYTES:
+        raise _too_large()  # refuse before reading a byte of a file that is far too big
+    if Path(video.filename or "").suffix.lower() not in ALLOWED_EXTENSIONS:
+        raise _field_error("video", "Only MP4 videos can be uploaded")
+    p1, p2 = player1_name.strip(), player2_name.strip()
+    for field, name in (("player1_name", p1), ("player2_name", p2)):
+        if len(name) < PLAYER_NAME_MIN:
+            raise _field_error(field, f"Enter a name of {PLAYER_NAME_MIN}-{PLAYER_NAME_MAX} characters")
+    if best_of not in VALID_BEST_OF:
+        raise _field_error("best_of", "best_of must be 3 or 5")
+    if match_date is not None and match_date > date.today():
+        raise _field_error("match_date", "The match date cannot be in the future")  # FR6.4
+    _check_tournament(db, user, tournament_id, round)
+
+    match = Match(
+        title=(title or "").strip() or f"{p1} vs {p2}",
+        source_type=SourceType.UPLOAD.value,
+        source_uri=(video.filename or "")[:1000],
+        status=MatchStatus.REGISTERED.value,
+        owner_id=user.id,
+        visibility=Visibility.PRIVATE.value,  # uploads are always private (FR22.8)
+        tournament_id=tournament_id,
+        round=round.value if round else None,
+        match_date=match_date,
+        player1_name=p1,
+        player2_name=p2,
+        surface=surface.value if surface else None,
+        best_of=best_of,
+    )
+    db.add(match)
+    db.flush()  # assigns the id the files are stored under
+    moved = set_aside_leftovers(settings.data_dir, match.id)
+    if moved:
+        logger.warning("Match %s: moved old folders with the same id to %s", match.id, [str(p) for p in moved])
+    try:
+        _store_video(settings, match, video)
+        queue_job(db, match)
+        db.commit()
+    except BaseException:
+        db.rollback()
+        shutil.rmtree(match_dir(settings.data_dir, "raw", match.id), ignore_errors=True)
+        raise
+    logger.info("User %s uploaded match %s (%s)", user.id, match.id, match.source_uri)
+    start_worker_if_idle(settings, db)
+    return match
+
+
+# ---------------------------------------------------------------- lists
+
+
+@router.get("/public", response_model=list[PublicMatchOut])
+def list_public_matches(db: DbSession, q: str | None = None) -> list[Match]:
+    """FR3, FR22.9: published matches for everyone, no sign-in. Newest first."""
+    stmt = select(Match).where(Match.visibility == Visibility.PUBLIC.value)
+    return list(db.scalars(_search(stmt, q).order_by(Match.created_at.desc(), Match.id.desc())))
+
+
+def _search(stmt: Select[tuple[Match]], q: str | None) -> Select[tuple[Match]]:
+    """FR5.2: search by title or either player's name."""
+    if not q or not q.strip():
+        return stmt
+    pattern = f"%{q.strip()}%"
+    return stmt.where(or_(Match.title.ilike(pattern), Match.player1_name.ilike(pattern),
+                          Match.player2_name.ilike(pattern)))
+
+
+@router.get("", response_model=list[MatchOut])
+def list_matches(user: CurrentUser, db: DbSession, q: str | None = None,
+                 status_filter: Annotated[MatchStatus | None, Query(alias="status")] = None) -> list[Match]:
+    """FR5.1, FR1.4: a user sees only their own matches; an administrator sees all. Newest first."""
+    stmt = select(Match)
+    if user.role != UserRole.ADMIN.value:
+        stmt = stmt.where(Match.owner_id == user.id)
+    if status_filter is not None:
+        stmt = stmt.where(Match.status == status_filter.value)
+    return list(db.scalars(_search(stmt, q).order_by(Match.created_at.desc(), Match.id.desc())))
+
+
+# ---------------------------------------------------------------- one match
 
 
 @router.get("/{match_id}", response_model=MatchOut)
 def get_match(match: OwnedMatch) -> Match:
     """FR22.7: the owner or an administrator gets the match; anyone else gets 404 (FR22.8)."""
     return match
+
+
+@router.delete("/{match_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_match(match: OwnedMatch, user: CurrentUser, db: DbSession, settings: AppSettings) -> Response:
+    """Remove the match, its jobs, events and states (database cascade) and all its files.
+    A match being processed cannot be deleted: the worker is still writing its files."""
+    job = active_job(db, match.id)
+    if job is not None and job.status == JobStatus.RUNNING.value:
+        raise api_error(status.HTTP_409_CONFLICT, "match_processing",
+                        "This match is being processed. Delete it after processing ends")
+    match_id = match.id
+    db.delete(match)
+    db.commit()
+    delete_match_files(settings.data_dir, match_id)
+    logger.info("User %s deleted match %s", user.id, match_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/{match_id}/events", response_model=list[Event])
+def list_events(match: OwnedMatch, db: DbSession) -> list[Event]:
+    """Accepted events in time order. An event replaced by a manual correction (FE-6) is left
+    out; the correction appears in its place."""
+    rows = list(db.scalars(select(EventRow).where(EventRow.match_id == match.id)
+                           .order_by(EventRow.t_ms, EventRow.frame_idx, EventRow.event_id)))
+    replaced = {row.supersedes for row in rows if row.supersedes}
+    return [row_to_event(row) for row in rows if row.event_id not in replaced]
+
+
+@router.get("/{match_id}/game_states", response_model=list[GameStateOut])
+def list_game_states(match: OwnedMatch, db: DbSession) -> list[GameStateOut]:
+    rows = db.scalars(select(GameStateRow).where(GameStateRow.match_id == match.id)
+                      .order_by(GameStateRow.t_ms, GameStateRow.id))
+    return [GameStateOut(t_ms=row.t_ms, state=row_to_state(row)) for row in rows]
+
+
+def _file_or_404(path: Path | None, data_dir: Path, what: str) -> FileResponse:
+    """Serve a stored file with HTTP Range support (Starlette answers Range with 206), so the
+    browser can seek without downloading the whole video (PER-9). The path must stay in DATA_DIR."""
+    if path is None or not path.resolve().is_relative_to(data_dir.resolve()) or not path.is_file():
+        raise api_error(status.HTTP_404_NOT_FOUND, f"{what}_not_found", f"The {what} is not available yet")
+    return FileResponse(path, media_type=VIDEO_MEDIA_TYPE)
+
+
+@router.get("/{match_id}/video")
+def get_video(match: OwnedMatch, settings: AppSettings) -> FileResponse:
+    path = settings.data_dir / match.video_path if match.video_path else None
+    return _file_or_404(path, settings.data_dir, "video")
+
+
+@router.get("/{match_id}/overlay")
+def get_overlay(match: OwnedMatch, settings: AppSettings) -> FileResponse:
+    return _file_or_404(overlay_path(settings.data_dir, match.id), settings.data_dir, "overlay")
