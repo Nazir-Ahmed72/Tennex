@@ -171,8 +171,11 @@ players 8); every chunk was slower than the last. Fixes:
 4. (copy the video to Colab's local disk) not done: see below. Instead, fix 4 became ball.py
    BALL_HALF_PRECISION = True: TrackNet under torch.autocast float16 on CUDA only (CPU unchanged).
    Colab T4, 1,000 frames: 130 -> 58 ms/frame (2.25x); ball found on the same frames except 3 of
-   1,000; positions within 1 px on 555/580 frames, 4 over 5 px (max 11.3 px). Kept only if a
-   full-match run gives the same events and score (pending).
+   1,000; positions within 1 px on 555/580 frames, 4 over 5 px (max 11.3 px). Full match (match 3
+   vs match 2): ball 27.3 -> 11.1 min, same 13 events and score, so it is kept (see Log).
+
+Pipeline time for this 4-minute video on a T4 now: about 18 min (frames 1, ball 11, court 3,
+players 3), was 61. Ball is still ~60% of it.
    Copying the video to Colab's local disk was not done: the frames stage read the whole video
    from Drive in 44 s, so reading is not the bottleneck.
 
@@ -289,3 +292,15 @@ Constraint: pretrained models only, no fine-tuning.
   use_half_precision(device), BALL_HALF_PRECISION switch, autocast only when on CUDA. Tests: 404
   passed, 1 skipped (4 new in test_speed_fixes.py with a stand-in torch). Next: full-match run on
   Colab, compared with match 2 (full precision).
+- 2026-12-01: Half precision kept after the full-match run (match 3 = same US Open video, compared
+  with match 2). Ball 11.1 min (was 27.3), court 3.1. Colab's GPU time limit ended the session in
+  players chunk 10; a new CPU-only session took the job over and resumed at chunk 10 (CPU fallback
+  worked, ~6 min per 1,000 frames vs 15 s on GPU). Results: frames, court and players identical
+  (players identical even for the CPU chunks); same 13 events, margins and close calls, same score.
+  Ball: seen on the same frames except 17 of 12,207; positions within 2 px on 98% of shared frames;
+  the 21 frames > 20 px apart are all in frames 11537-11585, after the last point (non-play
+  footage that the bounce rules already discard). Bounces after the rules: 88 of 91 identical;
+  2 moved by one frame (5222/5223, 7596/7597, up to 0.5 m), one in-court bounce lost (4400, end
+  of a rally with no outcome judged) and one out bounce gained (11022, outcome not judged), so no
+  event changed. No labels yet to say which version is more correct; revisit with the TS
+  evaluation. BALL_HALF_PRECISION = False brings back full precision.
