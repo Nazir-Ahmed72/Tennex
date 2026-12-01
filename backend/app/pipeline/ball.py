@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 from collections import deque
+from contextlib import nullcontext
 from pathlib import Path
 
 import cv2
@@ -37,6 +38,15 @@ JUMP_LINK_PX_720P = 80.0  # the ball moves less than this per frame (scaled to t
 JUMP_PIECE_GAP = 2  # detections at most this many frames apart (and linked) form one piece of path
 JUMP_MAX_RUN = 3  # pieces of at most this many detections can be dropped as a wrong object
 JUMP_MAX_JUDGE_GAP = 8  # how far (frames) the trusted path is followed across a wrong piece
+# Speed fix 4 (2026-12-01): run TrackNet in half precision (16-bit numbers) on a GPU. On Colab's T4,
+# 1,000 frames of a US Open video: 130 -> 58 ms per frame; ball found on the same frames except 3
+# of 1,000, positions within 1 px on 96% of frames. Set to False to go back to full precision.
+BALL_HALF_PRECISION = True
+
+
+def use_half_precision(device: str) -> bool:
+    """Half precision only on a CUDA GPU: CPUs gain nothing from it and lose accuracy."""
+    return BALL_HALF_PRECISION and str(device).startswith("cuda")
 
 
 class BallTracker:
@@ -52,12 +62,17 @@ class BallTracker:
         self._torch = torch
         self.device = device
         self.detector = BallDetector(str(weights), device)
+        self.half = use_half_precision(device)
+        if self.half:
+            logger.info("ball: TrackNet runs in half precision on %s", device)
 
     def _infer(self, window: deque) -> np.ndarray:
         # Same input as TennisProject: current, previous, pre-previous frame stacked on channels.
         imgs = np.concatenate((window[2], window[1], window[0]), axis=2).astype(np.float32) / 255.0
         inp = np.expand_dims(np.rollaxis(imgs, 2, 0), axis=0)
-        with self._torch.inference_mode():
+        # autocast runs the model's layers in 16-bit where that is safe (speed fix 4); the weights stay as they are.
+        half = self._torch.autocast("cuda", dtype=self._torch.float16) if self.half else nullcontext()
+        with self._torch.inference_mode(), half:
             out = self.detector.model(self._torch.from_numpy(inp).to(self.device))
         return out.argmax(dim=1).cpu().numpy()  # (1, 360, 640) heatmap classes 0..255
 

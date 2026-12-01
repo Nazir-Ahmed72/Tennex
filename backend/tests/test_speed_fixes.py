@@ -106,3 +106,88 @@ def test_ball_chunks_share_one_open_video_and_run_one_frame_per_call(video):
     assert len(calls) == FRAMES - 2 and set(calls) == {3}  # one 3-frame window per call
     assert first.frame_idx.tolist() == list(range(20)) and second.frame_idx.tolist() == list(range(20, FRAMES))
     assert not first.visible[:2].any() and second.visible.all()
+
+
+# ---------------------------------------------------------------- ball: half precision on a GPU (speed fix 4)
+
+
+class _FakeTorch:
+    """Just enough of torch for BallTracker._infer; records whether autocast was used."""
+
+    float16 = "float16"
+
+    def __init__(self):
+        self.autocast_calls: list[tuple] = []
+
+    def inference_mode(self):
+        from contextlib import nullcontext
+
+        return nullcontext()
+
+    def autocast(self, device_type, dtype):
+        from contextlib import nullcontext
+
+        self.autocast_calls.append((device_type, dtype))
+        return nullcontext()
+
+    def from_numpy(self, arr):
+        class _T:
+            def to(self, device):
+                return arr
+
+        return _T()
+
+
+class _FakeOut:
+    def __init__(self, arr):
+        self.arr = arr
+
+    def argmax(self, dim):
+        return _FakeOut(self.arr.argmax(axis=dim))
+
+    def cpu(self):
+        return self
+
+    def numpy(self):
+        return self.arr
+
+
+class _FakeModelDetector:
+    def model(self, inp):
+        return _FakeOut(np.zeros((1, 4, 360, 640), dtype=np.float32))
+
+
+def _tracker_with(device: str) -> tuple[BallTracker, _FakeTorch]:
+    from app.pipeline.ball import use_half_precision
+
+    tracker = BallTracker.__new__(BallTracker)
+    tracker._torch = _FakeTorch()
+    tracker.device = device
+    tracker.detector = _FakeModelDetector()
+    tracker.half = use_half_precision(device)
+    return tracker, tracker._torch
+
+
+def test_half_precision_only_on_cuda():
+    from app.pipeline.ball import use_half_precision
+
+    assert use_half_precision("cuda") and use_half_precision("cuda:0")
+    assert not use_half_precision("cpu")
+
+
+def test_half_precision_can_be_switched_off(monkeypatch):
+    from app.pipeline import ball
+
+    monkeypatch.setattr(ball, "BALL_HALF_PRECISION", False)
+    assert not ball.use_half_precision("cuda")
+
+
+@pytest.mark.parametrize(("device", "autocast_used"), [("cuda", True), ("cpu", False)])
+def test_infer_uses_autocast_only_in_half_precision(device, autocast_used):
+    from collections import deque
+
+    tracker, torch = _tracker_with(device)
+    window = deque([np.zeros((360, 640, 3), np.uint8)] * 3, maxlen=3)
+    heatmap = tracker._infer(window)
+    assert heatmap.shape == (1, 360, 640)
+    assert torch.autocast_calls == ([("cuda", "float16")] if autocast_used else [])

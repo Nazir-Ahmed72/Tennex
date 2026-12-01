@@ -167,9 +167,14 @@ players 8); every chunk was slower than the last. Fixes:
    (circle/line searches, homography search), so the GPU barely helped it.
 3. (batch 8 frames per TrackNet call) tried and REMOVED: on Colab's T4 it was slower (139-142 vs
    123-127 ms per frame); one frame already keeps the GPU busy. Ball runs one frame per call, as
-   in TennisProject. Next idea for ball: half precision on the T4 (test before keeping).
-4. (copy video to Colab's local disk) not done: the frames stage read the whole video from Drive
-   in 44 s, so reading is not the bottleneck.
+   in TennisProject.
+4. (copy the video to Colab's local disk) not done: see below. Instead, fix 4 became ball.py
+   BALL_HALF_PRECISION = True: TrackNet under torch.autocast float16 on CUDA only (CPU unchanged).
+   Colab T4, 1,000 frames: 130 -> 58 ms/frame (2.25x); ball found on the same frames except 3 of
+   1,000; positions within 1 px on 555/580 frames, 4 over 5 px (max 11.3 px). Kept only if a
+   full-match run gives the same events and score (pending).
+   Copying the video to Colab's local disk was not done: the frames stage read the whole video
+   from Drive in 44 s, so reading is not the bottleneck.
 
 ## Architecture refinements (agreed 2026-11-30)
 
@@ -280,3 +285,7 @@ Constraint: pretrained models only, no fine-tuning.
   checking that ball chunks share one open video with one frame per model call. Real model on
   frames 6000-6029 in two chunks: video opened once, same 30/30 visibility as Colab. Tests: 400
   passed, 1 skipped.
+- 2026-12-01: Half precision for the ball model on GPU (speed fix 4, numbers in "Pipeline speed").
+  use_half_precision(device), BALL_HALF_PRECISION switch, autocast only when on CUDA. Tests: 404
+  passed, 1 skipped (4 new in test_speed_fixes.py with a stand-in torch). Next: full-match run on
+  Colab, compared with match 2 (full precision).
