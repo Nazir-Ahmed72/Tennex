@@ -25,7 +25,7 @@ from app.contracts.court import DOUBLES_HALF_WIDTH_M, HALF_LENGTH_M, court_half
 from app.contracts.manifest import ModelInfo
 from app.pipeline.court import homography_from_row
 from app.pipeline.geometry import apply_homography
-from app.pipeline.video import frame_times_ms, iter_frames
+from app.pipeline.video import FrameReader, frame_times_ms, read_frames
 
 logger = logging.getLogger(__name__)
 
@@ -183,13 +183,14 @@ class PlayerDetector:
 
     def detect_chunk(
         self, video_path: Path, fps: float, segment_ids: np.ndarray, court: pd.DataFrame,
-        start: int, end: int, previous: pd.DataFrame | None,
+        start: int, end: int, previous: pd.DataFrame | None, reader: FrameReader | None = None,
     ) -> pd.DataFrame:
+        """Player rows for frames [start, end). `reader` keeps the video open between chunks."""
         court_by_frame = court.set_index("frame_idx")
         state = previous_from_rows(previous) if previous is not None else {}
         state = {h: p for h, p in state.items() if segment_ids[p.frame_idx] == segment_ids[start]}
         rows: list[dict] = []
-        for idx, frame in iter_frames(video_path, start, end):
+        for idx, frame in read_frames(video_path, start, end, reader):
             if idx > 0 and segment_ids[idx] != segment_ids[idx - 1]:
                 state = {}
                 self._reset_tracker()

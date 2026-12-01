@@ -21,7 +21,7 @@ from app.contracts.court import KEYPOINTS_M, NET_POST_X_M, NUM_KEYPOINTS
 from app.contracts.manifest import ModelInfo
 from app.pipeline.geometry import apply_homography, metres_to_pixel_matrix, pixel_to_metres_matrix
 from app.pipeline.third_party import TENNIS_PROJECT_COMMIT, use_tennis_project
-from app.pipeline.video import frame_times_ms, iter_frames
+from app.pipeline.video import FrameReader, frame_times_ms, read_frames
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +33,9 @@ MODEL_WIDTH, MODEL_HEIGHT = 640, 360
 # A homography is only "valid" when the detected keypoints sit this close to the fitted court
 # (pixels, for 720p video; scaled with the frame height).
 MAX_REPROJ_ERROR_PX_720P = 15.0
+# Detect the court on every COURT_STRIDE-th frame and reuse the nearest detection in between
+# (speed fix 2). 10 was chosen by measuring the change in bounce positions on a full match video.
+COURT_STRIDE = 10
 UNREFINED_KEYPOINTS = (8, 9, 12)  # TennisProject skips line refinement for these
 
 _KEYPOINTS_M_XY = np.array([(x, y) for _, x, y in KEYPOINTS_M], dtype=np.float64)
@@ -83,14 +86,79 @@ class CourtDetector:
             return None, points
         return cv2.invert(ref_to_frame)[1], points
 
-    def detect_chunk(self, video_path: Path, fps: float, start: int, end: int) -> pd.DataFrame:
-        rows = []
-        for idx, frame in iter_frames(video_path, start, end):
-            frame_to_ref, points = self.detect(frame)
-            rows.append(court_row(idx, frame_to_ref, points, frame.shape[0]))
+    def detect_chunk(
+        self, video_path: Path, fps: float, start: int, end: int, reader: FrameReader | None = None,
+        segment_ids: np.ndarray | None = None, stride: int = 1,
+    ) -> pd.DataFrame:
+        """Court rows for frames [start, end). `reader` keeps the video open between chunks.
+
+        Speed fix 2 (2026-12-01): with `stride` > 1 and the camera segments, the court is detected
+        only on key frames (see court_keyframes) and every other frame reuses the nearest key
+        frame of the same camera shot. Per-frame detection is mostly CPU work (circle and line
+        searches, homography fits), and the broadcast camera barely moves within a shot.
+        Measured on a full US Open video, every 10th frame moved bounce positions by 2.7 cm on
+        average (95% under 9 cm), well inside the detector's own uncertainty.
+        """
+        if segment_ids is None:
+            stride = 1
+        key = court_keyframes(segment_ids, start, end, stride) if stride > 1 else None
+        detected: dict[int, dict] = {}
+        stop = start  # one past the last frame read; the video may end before `end`
+        for idx, frame in read_frames(video_path, start, end, reader):
+            stop = idx + 1
+            if key is None or key[idx - start]:
+                frame_to_ref, points = self.detect(frame)
+                detected[idx] = court_row(idx, frame_to_ref, points, frame.shape[0])
+        if key is None:
+            rows = list(detected.values())
+        else:
+            src = nearest_keyframes(segment_ids, start, stop, key[: stop - start])
+            rows = [{**detected[int(s)], "frame_idx": f} for f, s in zip(range(start, stop), src, strict=True)]
         df = pd.DataFrame(rows)
         df.insert(1, "t_ms", frame_times_ms(df["frame_idx"].to_numpy(), fps))
         return df
+
+
+def court_keyframes(segment_ids: np.ndarray, start: int, end: int, stride: int) -> np.ndarray:
+    """Which frames of [start, end) get a court detection (speed fix 2).
+
+    Every `stride`-th frame of the video, the first frame of every camera shot and the first
+    frame of the chunk. So every frame has a key frame of its own shot inside its own chunk,
+    and the result never depends on frames outside the chunk.
+    """
+    frames = np.arange(start, end)
+    key = frames % stride == 0
+    key[0] = True
+    seg = segment_ids[start:end]
+    key[1:] |= seg[1:] != seg[:-1]
+    return key
+
+
+def nearest_keyframes(segment_ids: np.ndarray, start: int, end: int, key: np.ndarray) -> np.ndarray:
+    """For each frame of [start, end): the nearest key frame in the same camera shot (earlier on a tie)."""
+    seg = segment_ids[start:end]
+    n = len(key)
+    src = np.empty(n, dtype=np.int64)
+    prev = -1
+    before = np.empty(n, dtype=np.int64)
+    for i in range(n):  # nearest key frame at or before i in the same shot
+        if i > 0 and seg[i] != seg[i - 1]:
+            prev = -1
+        if key[i]:
+            prev = i
+        before[i] = prev
+    nxt = -1
+    for i in range(n - 1, -1, -1):  # ... and at or after i
+        if i < n - 1 and seg[i] != seg[i + 1]:
+            nxt = -1
+        if key[i]:
+            nxt = i
+        b = before[i]
+        if b < 0 or (nxt >= 0 and nxt - i < i - b):
+            src[i] = nxt
+        else:
+            src[i] = b
+    return src + start
 
 
 def empty_court_values() -> dict:

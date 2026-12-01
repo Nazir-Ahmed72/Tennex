@@ -4,7 +4,7 @@ Single place that records what is built, what remains and what was decided. Read
 session and update it after every step (date, what changed, test result). Requirements live in
 docs/Tennex_SRS.pdf and docs/Tennex_Scope.pdf; module numbers follow the scope (1-11).
 
-Last full code review: 2026-11-30. Unit tests: 386 passed, 1 skipped (matplotlib not installed).
+Last full code review: 2026-11-30. Unit tests: 400 passed, 1 skipped (matplotlib not installed).
 
 ## How the pipeline runs today
 
@@ -35,7 +35,7 @@ heavy runs go to Colab T4 (notebooks/).
 |---|---|---|
 | 1 Ingestion | Mostly done | Local file copy, exact frame count, PySceneDetect cuts -> frames.parquet. Missing: upload/yt-dlp intake in code, input validation, DB link. |
 | 2 Ball + bounce | Done | TrackNet + CatBoost (TennisProject weights), jump filter, gap interpolation, velocity, bounce_rules.py (hits, R1-R5, undo). Detection rate 62-84%; accuracy vs labels not measured. |
-| 3 Court | Done | 14 keypoints, pixel->metre homography, reprojection validity, net line. Missing: FR17.10 hold last homography 2 s. |
+| 3 Court | Done | 14 keypoints, pixel->metre homography, reprojection validity, net line. Detected on every 10th frame + each shot start, nearest detection reused in between (speed fix 2). Missing: FR17.10 hold last homography 2 s. |
 | 4 Players | Done | YOLOv8s + ByteTrack, one player per half. player_id is fixed by half (TODO), not swapped at change of ends. |
 | 5 Scoring FSM | Done | Full ITF rules, tiebreaks, serve rotation, change of ends, replay with manual corrections. |
 | 6 Event engine | Implemented, low recall | Ace, fault, double fault, net fault, winner, unforced error, gatekeeper, in/out with uncertainty and close_call flag. Missing: LET/net contact, in_out_call emission, replay/non-play filter. Match 6 (90 s): 1 event. |
@@ -154,6 +154,22 @@ view this page" (FR22.11); 422 validation errors name every invalid field (USE-3
 re-read on every request, so deactivation takes effect at once. Not built yet (FR14.4): change
 account type, deactivate/reactivate, admin password reset, admin creating further admins.
 
+## Pipeline speed (2026-12-01)
+
+Colab T4, match 101 (US Open, 12,207 frames at 50 fps) before the fixes: 61 min (ball 25, court 27,
+players 8); every chunk was slower than the last. Fixes:
+
+1. app/pipeline/video.py FrameReader: one open video per stage, read straight through. Before,
+   every chunk decoded the video from frame 0 to its start (cost grows with the square of the
+   length: ~79 extra hours per stage for a 2-hour match). Exact: same frames, byte for byte.
+2. court.py COURT_STRIDE = 10: detect on key frames (every 10th, each shot start, each chunk
+   start), reuse the nearest key frame of the same shot. Per-frame court work is mostly CPU
+   (circle/line searches, homography search), so the GPU barely helped it.
+3. ball.py BALL_BATCH_SIZE_GPU = 8: TrackNet on 8 frames per call on a GPU (halves on GPU
+   out-of-memory); positions still picked frame by frame in order. Exact.
+4. (copy video to Colab's local disk) not done: the frames stage read the whole video from Drive
+   in 44 s, so reading is not the bottleneck.
+
 ## Architecture refinements (agreed 2026-11-30)
 
 1. API process (.venv, FastAPI) and worker process (.venv-vision) talk only through the DB and data/.
@@ -236,3 +252,15 @@ Constraint: pretrained models only, no fine-tuning.
   resuming in the same folder, contract-breaking results, queue moving on, tidying, Colab claim /
   cancel / takeover / heartbeat, API actions, migration backfill). One existing test now patches
   popen_worker in app/runners/local.py instead of app/jobs.py (same code, moved).
+- 2026-12-01: First real colab-mode run: video1_10s uploaded through the API, processed on Colab
+  in 1.5 min (CPU: 39 min), imported automatically; same fault event as the CPU run.
+- 2026-12-01: Pipeline speed fixes 1-3 (section "Pipeline speed"). Checked on the US Open video
+  (match 101, Colab GPU results as reference): (1) all 12,207 frames read in 500-frame chunks with
+  the ball stage's 2-frame overlap are byte-identical to a straight read, video opened once;
+  (2) simulated on Colab's per-frame court, every 10th frame moves bounces 2.7 cm mean / 9 cm p95,
+  and re-running bounce rules + events gives the same 91 bounces, the same 13 events and the same
+  score (in/out margins within 5 cm); the real court code on frames 6000-6499 made 52 detections
+  for 500 rows, same valid count (336) as Colab, keypoints 1.9 px from Colab's (CPU vs GPU
+  included), ~9.5x faster on this CPU; (3) real TrackNet on frames 6000-6039: batched output
+  identical to one frame at a time. Tests: 400 passed, 1 skipped (14 new: test_video_reader.py,
+  test_speed_fixes.py). Still to measure: the new stage times on Colab.
