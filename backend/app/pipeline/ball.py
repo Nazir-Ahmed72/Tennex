@@ -30,9 +30,6 @@ BOUNCE_WEIGHTS = "bounce_model.cbm"
 
 MODEL_WIDTH, MODEL_HEIGHT = 640, 360  # TrackNet input/output size
 MAX_JUMP_MODEL_PX = 40  # TennisProject's outlier distance (80 px at 1280x720), in model pixels
-# Frames per TrackNet call on a GPU (speed fix 3). Each frame's output is about 240 MB of GPU
-# memory, so 8 fits a 16 GB T4 with room to spare; on a CPU frames go one at a time.
-BALL_BATCH_SIZE_GPU = 8
 MAX_INTERP_GAP = 4  # longest run of missing frames filled by linear interpolation
 BOUNCE_THRESHOLD = 0.45  # TennisProject's threshold on the CatBoost output
 # [CHANGE jump-filter 2026-10-17] new settings for remove_jumps()
@@ -56,33 +53,13 @@ class BallTracker:
         self.device = device
         self.detector = BallDetector(str(weights), device)
 
-    def batch_size(self) -> int:
-        """Frames per model call: batching only pays off on a GPU (speed fix 3)."""
-        return BALL_BATCH_SIZE_GPU if str(self.device).startswith("cuda") else 1
-
-    @staticmethod
-    def _model_input(window: deque) -> np.ndarray:
+    def _infer(self, window: deque) -> np.ndarray:
         # Same input as TennisProject: current, previous, pre-previous frame stacked on channels.
         imgs = np.concatenate((window[2], window[1], window[0]), axis=2).astype(np.float32) / 255.0
-        return np.rollaxis(imgs, 2, 0)  # (9, 360, 640)
-
-    def _infer(self, inputs: list[np.ndarray]) -> np.ndarray:
-        """Heatmap classes 0..255, shape (len(inputs), 360, 640), from one model call per batch.
-
-        If the GPU runs out of memory the batch is split in halves, so a smaller GPU still works.
-        """
-        torch = self._torch
-        try:
-            with torch.inference_mode():
-                out = self.detector.model(torch.from_numpy(np.stack(inputs)).to(self.device))
-                return out.argmax(dim=1).cpu().numpy()
-        except torch.cuda.OutOfMemoryError:
-            if len(inputs) == 1:
-                raise
-            torch.cuda.empty_cache()
-            half = len(inputs) // 2
-            logger.warning("ball: GPU memory full with %d frames per batch; using %d", len(inputs), half)
-            return np.concatenate([self._infer(inputs[:half]), self._infer(inputs[half:])])
+        inp = np.expand_dims(np.rollaxis(imgs, 2, 0), axis=0)
+        with self._torch.inference_mode():
+            out = self.detector.model(self._torch.from_numpy(inp).to(self.device))
+        return out.argmax(dim=1).cpu().numpy()  # (1, 360, 640) heatmap classes 0..255
 
     def detect_chunk(
         self, video_path: Path, fps: float, segment_ids: np.ndarray, start: int, end: int,
@@ -90,9 +67,8 @@ class BallTracker:
     ) -> pd.DataFrame:
         """Ball positions for frames [start, end). `reader` keeps the video open between chunks.
 
-        Speed fix 3 (2026-12-01): the model runs on batches of frames, but the ball position is
-        still picked frame by frame in order, because each pick depends on the previous one
-        (TennisProject's outlier check). The result is the same as one frame at a time.
+        One frame per model call: batching 8 frames was tried on Colab's T4 and was slower
+        (139 vs 125 ms per frame), because one frame already keeps the GPU busy (2026-12-01).
         """
         n = end - start
         xs = np.full(n, np.nan)
@@ -105,30 +81,6 @@ class BallTracker:
         prev_pred: list[float | None] = [None, None]
         sx = sy = 1.0
         window: deque = deque(maxlen=3)
-        # Frames waiting for the model, in order: (frame_idx, model input, or None = no detection
-        # possible because the 3-frame window would span a camera cut or the start of the video).
-        pending: list[tuple[int, np.ndarray | None]] = []
-        batch = self.batch_size()
-
-        def flush() -> None:
-            nonlocal prev_pred
-            inputs = [inp for _, inp in pending if inp is not None]
-            heatmaps = self._infer(inputs) if inputs else None
-            j = 0
-            for idx, inp in pending:
-                if inp is None:
-                    prev_pred = [None, None]
-                    continue
-                heatmap = heatmaps[j: j + 1]
-                j += 1
-                x, y = self.detector.postprocess(heatmap.copy(), prev_pred, scale=1, max_dist=MAX_JUMP_MODEL_PX)
-                prev_pred = [x, y]
-                if x is not None:
-                    i = idx - start
-                    xs[i], ys[i] = x * sx, y * sy
-                    conf[i] = _peak_confidence(heatmap[0], x, y)
-            pending.clear()
-
         for idx, frame in read_frames(video_path, max(0, start - 2), end, reader):
             if not window:
                 sx = frame.shape[1] / MODEL_WIDTH
@@ -139,11 +91,16 @@ class BallTracker:
             if idx < start:
                 continue
             same_shot = idx >= 2 and segment_ids[idx - 2] == segment_ids[idx]
-            usable = same_shot and len(window) == 3
-            pending.append((idx, self._model_input(window) if usable else None))
-            if sum(inp is not None for _, inp in pending) >= batch:
-                flush()
-        flush()
+            if not same_shot or len(window) < 3:
+                prev_pred = [None, None]
+                continue
+            heatmap = self._infer(window)
+            x, y = self.detector.postprocess(heatmap.copy(), prev_pred, scale=1, max_dist=MAX_JUMP_MODEL_PX)
+            prev_pred = [x, y]
+            if x is not None:
+                i = idx - start
+                xs[i], ys[i] = x * sx, y * sy
+                conf[i] = _peak_confidence(heatmap[0], x, y)
 
         frame_idx = np.arange(start, end, dtype=np.int32)
         visible = ~np.isnan(xs)

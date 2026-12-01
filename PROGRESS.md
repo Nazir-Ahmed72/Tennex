@@ -165,8 +165,9 @@ players 8); every chunk was slower than the last. Fixes:
 2. court.py COURT_STRIDE = 10: detect on key frames (every 10th, each shot start, each chunk
    start), reuse the nearest key frame of the same shot. Per-frame court work is mostly CPU
    (circle/line searches, homography search), so the GPU barely helped it.
-3. ball.py BALL_BATCH_SIZE_GPU = 8: TrackNet on 8 frames per call on a GPU (halves on GPU
-   out-of-memory); positions still picked frame by frame in order. Exact.
+3. (batch 8 frames per TrackNet call) tried and REMOVED: on Colab's T4 it was slower (139-142 vs
+   123-127 ms per frame); one frame already keeps the GPU busy. Ball runs one frame per call, as
+   in TennisProject. Next idea for ball: half precision on the T4 (test before keeping).
 4. (copy video to Colab's local disk) not done: the frames stage read the whole video from Drive
    in 44 s, so reading is not the bottleneck.
 
@@ -264,3 +265,18 @@ Constraint: pretrained models only, no fine-tuning.
   included), ~9.5x faster on this CPU; (3) real TrackNet on frames 6000-6039: batched output
   identical to one frame at a time. Tests: 400 passed, 1 skipped (14 new: test_video_reader.py,
   test_speed_fixes.py). Still to measure: the new stage times on Colab.
+- 2026-12-01: Speed fixes measured on Colab (match 2 = the US Open video through colab mode, compared
+  with match 101 = old code). Pipeline 61 -> 33 min: court 26.5 -> 3.2 min, players 7.8 -> 2.9 min,
+  ball 25.2 -> 27.3 min (now 134 ms/frame flat; the old first chunk was 91 ms/frame, so batching
+  did not help and may hurt: to benchmark on Colab). Results: frames, ball_model, ball (7,818
+  positions, 114 -> 91 bounces) and bounce_report identical; same 13 events and score; court
+  valid 8,339 -> 8,340, keypoints 0.84 px mean; bounce positions 2.7 cm mean, max 36 cm (frame
+  968, where the old per-frame court itself jumped); players 16,631 rows identical boxes, far
+  player's court_y frame-to-frame jumps > 1 m down from 37 to 5 (the old per-frame court jittered
+  at the far baseline). The dead-session takeover also worked (session restarted mid-job, the new
+  one resumed after 5 min with frames already done). End to end 50 min incl. ~9 min Drive upload.
+- 2026-12-01: Speed fix 3 removed (Colab benchmark, 300 frames: batch 1 = 123-127 ms/frame, batch 8 =
+  139-142). ball.py is the pre-fix code plus only the FrameReader; the batch test replaced by one
+  checking that ball chunks share one open video with one frame per model call. Real model on
+  frames 6000-6029 in two chunks: video opened once, same 30/30 visibility as Colab. Tests: 400
+  passed, 1 skipped.

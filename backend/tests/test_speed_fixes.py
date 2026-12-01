@@ -1,16 +1,15 @@
-"""Speed fixes 2 (court on key frames) and 3 (batched ball model): same logic, fewer model calls.
+"""Speed fix 2 (court on key frames) and the ball stage reading through the shared FrameReader.
 
 The real models need torch (only in .venv-vision), so they are replaced by small stand-ins here.
+(Speed fix 3, batching the ball model, was removed after it measured slower on Colab.)
 """
 
 from pathlib import Path
 
 import cv2
 import numpy as np
-import pandas as pd
 import pytest
 
-from app.pipeline import ball as ball_mod
 from app.pipeline.ball import BallTracker
 from app.pipeline.court import CourtDetector, court_keyframes, nearest_keyframes
 from app.pipeline.video import FrameReader
@@ -81,46 +80,29 @@ def test_court_chunk_without_segments_detects_every_frame(video):
     assert len(det.calls) == 12 and df["frame_idx"].tolist() == list(range(12))
 
 
-# ---------------------------------------------------------------- ball batches
+# ---------------------------------------------------------------- ball: one frame per model call
 
 
 class _FakeBallDetector:
-    """postprocess depends on prev_pred, so a wrong order or a missed reset changes the output."""
-
     def postprocess(self, heatmap, prev_pred, scale=1, max_dist=40):
-        level = float(heatmap.mean())
-        x = level + (prev_pred[0] or 0.0) * 0.5
-        return x, level
+        return float(heatmap.mean()), 1.0
 
 
-def _fake_tracker(batch: int, calls: list[int]) -> BallTracker:
+def test_ball_chunks_share_one_open_video_and_run_one_frame_per_call(video):
+    calls: list[int] = []
     tracker = BallTracker.__new__(BallTracker)
-    tracker.device = "cuda" if batch > 1 else "cpu"
     tracker.detector = _FakeBallDetector()
 
-    def infer(inputs):
-        calls.append(len(inputs))
-        return np.stack([np.full((360, 640), inp[0, 0, 0] * 255, dtype=np.float32) for inp in inputs])
+    def infer(window):
+        calls.append(len(window))
+        return np.full((1, 360, 640), 10, dtype=np.int64)
 
     tracker._infer = infer
-    return tracker
-
-
-def _run_ball(video, batch, seg, previous=None, monkeypatch=None):
-    monkeypatch.setattr(ball_mod, "BALL_BATCH_SIZE_GPU", batch)
-    calls: list[int] = []
-    tracker = _fake_tracker(batch, calls)
+    seg = np.zeros(FRAMES, int)
     with FrameReader(video) as reader:
-        df = tracker.detect_chunk(video, 25.0, seg, 5, 40, previous, reader)
-    return df, calls
-
-
-def test_batched_ball_gives_the_same_track_as_one_frame_at_a_time(video, monkeypatch):
-    seg = np.array([0] * 18 + [1] * 22)  # a camera cut at frame 18
-    previous = pd.DataFrame({"frame_idx": [4], "x": [100.0], "y": [50.0], "visible": [True]})
-    one, calls_one = _run_ball(video, 1, seg, previous, monkeypatch)
-    many, calls_many = _run_ball(video, 8, seg, previous, monkeypatch)
-    pd.testing.assert_frame_equal(one, many)
-    assert set(calls_one) == {1} and max(calls_many) == 8
-    assert sum(calls_one) == sum(calls_many) == 35 - 2  # no detection on the 2 frames after the cut
-    assert not one.loc[one.frame_idx.isin([18, 19]), "visible"].any()
+        first = tracker.detect_chunk(video, 25.0, seg, 0, 20, None, reader)
+        second = tracker.detect_chunk(video, 25.0, seg, 20, FRAMES, first, reader)  # starts 2 frames early
+        assert reader.reopen_count == 1
+    assert len(calls) == FRAMES - 2 and set(calls) == {3}  # one 3-frame window per call
+    assert first.frame_idx.tolist() == list(range(20)) and second.frame_idx.tolist() == list(range(20, FRAMES))
+    assert not first.visible[:2].any() and second.visible.all()
