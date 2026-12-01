@@ -89,7 +89,7 @@ backend/
 contracts/             contract documentation and generated JSON Schemas
 scripts/               command-line entry points (run_vision, run_events, render_tracks, ...)
 notebooks/             Google Colab notebooks for GPU runs
-docs/                  SRS and scope documents
+docs/                  SRS and scope documents; processing.md (local vs Colab processing)
 models/                pretrained weights (not in git, see models/README.md)
 data/                  videos, tracks, media (not in git)
 third_party/           cloned reference repositories (not in git)
@@ -171,6 +171,8 @@ Then edit `.env`. The main keys:
 | `CORS_ORIGINS` | origins allowed to call the API (the Vite dev server) |
 | `JWT_SECRET` | signs the login tokens: at least 32 random characters (generate it as shown below) |
 | `JWT_EXPIRE_MINUTES` | a session ends after this many minutes without activity (default 30) |
+| `PROCESSING_MODE` | `local` (this PC, default) or `colab` (Google Colab); see [docs/processing.md](docs/processing.md) |
+| `EXCHANGE_DIR` | the Google Drive folder shared with Colab, e.g. `G:\My Drive\Tennex_gpu` (needed in colab mode) |
 | `VISION_PYTHON` | Python of the vision environment, used to start the worker (default `.venv-vision/Scripts/python.exe`) |
 
 Generate a `JWT_SECRET` with:
@@ -214,10 +216,13 @@ The API applies any pending migrations when it starts. Check it at
 ### Through the web app
 
 Upload a match (`POST /api/matches`, or the upload page once the frontend exists). The API queues
-it and starts `scripts/worker.py` in `.venv-vision`. The worker runs every stage and stores the
-events and score in the database. Matches are processed one at a time, oldest first, and
-`/ws/matches/<id>` streams the progress. The worker's output goes to `logs/worker_<id>.log`. To
-process a match again by hand, for example after fixing a problem:
+it, and the match is processed **on this PC or on Google Colab**, depending on `PROCESSING_MODE` in
+`.env`. See [docs/processing.md](docs/processing.md) for how to switch between the two. Either
+way, the events and score end up in the database. Matches are processed one at a time, oldest
+first, and `/ws/matches/<id>` streams the progress.
+
+In local mode the API starts `scripts/worker.py` in `.venv-vision`, whose output goes to
+`logs/worker_<id>.log`. To process a match again by hand, for example after fixing a problem:
 
 ```powershell
 .venv-vision\Scripts\python scripts\worker.py --match-id 1
@@ -248,21 +253,23 @@ Running the same `run_vision.py` command again resumes where it stopped. Other u
 
 ## Running on Google Colab
 
-The notebooks in [notebooks/](notebooks/) run the same pipeline on a free T4 GPU and save results
-to Google Drive, so a disconnect loses nothing. Open `notebooks/colab_vision.ipynb` and follow the
-steps at its top, then run the events step.
+CPU processing is slow (about 40 minutes for a 10 s clip), so real matches are processed on
+Colab's free T4 GPU:
 
-To show a Colab result in the app:
+- **Automatic (colab mode, recommended):** set `PROCESSING_MODE=colab` and `EXCHANGE_DIR` in
+  `.env`, then run [notebooks/colab_runner.ipynb](notebooks/colab_runner.ipynb) in Colab. Your PC
+  sends each upload to Colab through a Google Drive folder and imports the results by itself.
+  Setup, switching and troubleshooting: [docs/processing.md](docs/processing.md).
+- **By hand:** process a video with the notebook's optional cells 5–7, copy the resulting
+  `data/tracks/<id>/` folder to the PC, and import it into a match uploaded in the app. Every
+  track is checked against the data contracts before anything is changed:
 
-1. Upload the same video in the app and note the match id (say 7).
-2. Download the Colab output folder `data/tracks/<colab id>/`.
-3. Import it. Every track is checked against the data contracts before anything is changed:
+  ```powershell
+  .venv\Scripts\python scripts\import_tracks.py --match-id 7 --from C:\path\to\tracks\3
+  ```
 
-   ```powershell
-   .venv\Scripts\python scripts\import_tracks.py --match-id 7 --from C:\path\to\tracks\3
-   ```
-
-The match then shows as completed, with its events and score.
+The older notebooks in `notebooks/` (`colab_vision.ipynb` and the `colab_update_*` ones) are from
+before colab mode and are kept for reference.
 
 ## Tests
 

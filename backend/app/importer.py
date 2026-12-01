@@ -40,6 +40,7 @@ IMPORTED_STAGE = "imported"  # jobs.stage of an import, so the history shows whe
 # A Colab run of a different file than the uploaded one would give results that do not fit the
 # video; warn when the frame counts differ by more than this share.
 FRAME_COUNT_TOLERANCE = 0.02
+DUPLICATE_EVENTS_MESSAGE = "These events are already loaded for another match; import each run once"
 REQUIRED_STAGES = (StageName.FRAMES, StageName.BALL, StageName.COURT, StageName.PLAYERS, StageName.EVENTS)
 
 
@@ -129,7 +130,33 @@ def _close_jobs(db: Session, match: Match) -> None:
     job.started_at, job.finished_at, job.error = job.started_at or _now(), _now(), None
 
 
+def import_folder(settings: Settings, db: Session, match: Match, source: Path) -> ImportSummary:
+    """Check `source`, copy it into data/tracks/<id>/ and load the results; the match becomes
+    Completed. Does not touch jobs and does not commit: the caller decides both.
+
+    Used by import_match (command line) and by the sync agent for Colab results (Phase 4b).
+    Chunk checkpoints are not copied: they only matter to the machine that made them.
+    """
+    source = source.resolve()
+    validate_folder(source)
+    dest = match_dir(settings.data_dir, "tracks", match.id)
+    if source != dest.resolve():
+        moved = set_aside(settings.data_dir, "tracks", match.id)
+        if moved:
+            logger.info("Existing tracks of match %s moved to %s", match.id, moved)
+        shutil.copytree(source, dest, ignore=shutil.ignore_patterns("chunks", "*.tmp"))
+    warnings = _adopt_folder(match, dest)
+
+    events, states = load_results(db, settings.data_dir, match.id)
+    apply_video_info(match, load_manifest(dest / MANIFEST_NAME))
+    match.status, match.progress, match.error_message = MatchStatus.COMPLETED.value, 1.0, None
+    for w in warnings:
+        logger.warning("Match %s import: %s", match.id, w)
+    return ImportSummary(match_id=match.id, events=events, states=states, warnings=warnings)
+
+
 def import_match(settings: Settings, db: Session, match_id: int, source: Path) -> ImportSummary:
+    """Command-line import (scripts/import_tracks.py): import the folder and close the queued job."""
     match = db.get(Match, match_id)
     if match is None:
         raise TrackImportError(f"Match {match_id} does not exist; upload its video in the app first")
@@ -137,25 +164,11 @@ def import_match(settings: Settings, db: Session, match_id: int, source: Path) -
     if job is not None and job.status == JobStatus.RUNNING.value:
         raise TrackImportError(f"Match {match_id} is being processed (job {job.id}); wait or stop the worker first")
 
-    source = source.resolve()
-    validate_folder(source)
-    dest = match_dir(settings.data_dir, "tracks", match_id)
-    if source != dest.resolve():
-        moved = set_aside(settings.data_dir, "tracks", match_id)
-        if moved:
-            logger.info("Existing tracks of match %s moved to %s", match_id, moved)
-        shutil.copytree(source, dest)
-    warnings = _adopt_folder(match, dest)
-
     try:
-        events, states = load_results(db, settings.data_dir, match_id)
-        apply_video_info(match, load_manifest(dest / MANIFEST_NAME))
-        match.status, match.progress, match.error_message = MatchStatus.COMPLETED.value, 1.0, None
+        summary = import_folder(settings, db, match, source)
         _close_jobs(db, match)
         db.commit()
     except IntegrityError as exc:
         db.rollback()
-        raise TrackImportError("These events are already loaded for another match; import each run once") from exc
-    for w in warnings:
-        logger.warning("Match %s import: %s", match_id, w)
-    return ImportSummary(match_id=match_id, events=events, states=states, warnings=warnings)
+        raise TrackImportError(DUPLICATE_EVENTS_MESSAGE) from exc
+    return summary

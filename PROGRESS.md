@@ -4,7 +4,7 @@ Single place that records what is built, what remains and what was decided. Read
 session and update it after every step (date, what changed, test result). Requirements live in
 docs/Tennex_SRS.pdf and docs/Tennex_Scope.pdf; module numbers follow the scope (1-11).
 
-Last full code review: 2026-11-30. Unit tests: 361 passed, 1 skipped (matplotlib not installed).
+Last full code review: 2026-11-30. Unit tests: 386 passed, 1 skipped (matplotlib not installed).
 
 ## How the pipeline runs today
 
@@ -41,7 +41,7 @@ heavy runs go to Colab T4 (notebooks/).
 | 6 Event engine | Implemented, low recall | Ace, fault, double fault, net fault, winner, unforced error, gatekeeper, in/out with uncertainty and close_call flag. Missing: LET/net contact, in_out_call emission, replay/non-play filter. Match 6 (90 s): 1 event. |
 | 7 Commentary | Not started (deferred) | Only config keys (Anthropic and Groq). |
 | 8 TTS | Not started (deferred) | Only config keys (Coqui, ElevenLabs). |
-| 9 Web app | In progress | Phase 1 done: DB schema (migration 0002). Phase 2 done: FastAPI app factory, JWT auth (sign-up, sign-in with lockout, me, refresh), admin approvals, role and ownership checks, create_admin CLI. Phase 3 done: upload (streamed, MP4 <= 4 GB, OpenCV check, job queued), own/admin/public lists, delete, events, game states, video and overlay with Range. Phase 4 done: orchestrator run_match, worker + FIFO launcher with dead-worker detection, retry, Colab import, WebSocket status. Next: play/non-play (Phase 5). No frontend yet. |
+| 9 Web app | In progress | Phase 1 done: DB schema (migration 0002). Phase 2 done: FastAPI app factory, JWT auth (sign-up, sign-in with lockout, me, refresh), admin approvals, role and ownership checks, create_admin CLI. Phase 3 done: upload (streamed, MP4 <= 4 GB, OpenCV check, job queued), own/admin/public lists, delete, events, game states, video and overlay with Range. Phase 4 done: orchestrator run_match, worker + FIFO launcher with dead-worker detection, retry, Colab import, WebSocket status. Phase 4b done: PROCESSING_MODE local/colab, automatic Colab processing through Google Drive (docs/processing.md). Next: play/non-play (Phase 5). No frontend yet. |
 | 10 PDF report | Not started | |
 | 11 Highlights | Not started | Includes auto-zoom close-call replay. |
 | Evaluation TS-1..14 | Not started | No labels, no evaluate script. |
@@ -125,6 +125,30 @@ every per-match endpoint is owner/admin only until the 60% milestone.
   the uploaded video, warns when frame counts differ by more than 2 %, loads the DB and closes the
   queued job as "imported". The match must exist (upload first) and must not be running.
 
+## Local or Colab processing (Phase 4b)
+
+Full guide for users: docs/processing.md. PROCESSING_MODE=local|colab in .env picks the runner
+for new jobs (restart the API to switch); jobs.runner records where each job started, so a switch
+never disturbs a job under way. A runner that is not available leaves jobs queued, never falls
+back to the other one.
+
+- app/runners/local.py: start scripts/worker.py (Phase 4 code). app/runners/colab.py: mark the job
+  running with stage colab_sending; the sync agent does all file work.
+- Exchange folder (EXCHANGE_DIR = G:\My Drive\Tennex_gpu = /content/drive/MyDrive/Tennex_gpu):
+  jobs/match_<id>/ with data/raw/<id>/video.mp4 + job.json (PC), claimed/progress/done.json
+  (Colab), cancel (PC), data/tracks/<id>/ (Colab). One writer per file, atomic writes, sizes
+  checked because Drive syncs in any order (app/exchange.py).
+- app/sync_agent.py runs every 5 s inside the API whenever EXCHANGE_DIR is set (also in local
+  mode): sends the video, mirrors progress into jobs/matches, imports results with
+  importer.import_folder once every file in done.json has synced (fails after 2 h), deletes the
+  job folder after import, keeps it after a failure so a retry resumes, tidies folders of
+  deleted/moved matches (asks a busy Colab to stop first), starts the next queued job.
+- app/colab_worker.py on Colab: oldest pending job, waits for the full video, claims it, runs
+  run_match with DATA_DIR inside the job folder, progress every stage plus a 60 s heartbeat,
+  done.json with every result file and size; a claim whose heartbeat is older than 5 min is
+  taken over (dead session); `cancel` stops it at the next progress call.
+- Colab never sees the database or the PC. One job at a time across both runners (FIFO).
+
 Errors are `{"detail": {"code", "message"}}`. A wrong role gets 403 "You don't have permission to
 view this page" (FR22.11); 422 validation errors name every invalid field (USE-3). The account is
 re-read on every request, so deactivation takes effect at once. Not built yet (FR14.4): change
@@ -198,3 +222,17 @@ Constraint: pretrained models only, no fine-tuning.
   players 1 min, bounce rules + events < 1 s); match completed with frame_count 300; 7 hits,
   bounces 7 -> 6; 1 event (first-serve fault, out by 1.77 m, t=2.03 s) and 2 game states served by
   /events and /game_states; the WebSocket sent the completed status and closed; worker exited.
+- 2026-12-01: Phase 4b (Colab processing through Google Drive; agreed after the 40 min CPU run).
+  PROCESSING_MODE (local|colab) + EXCHANGE_DIR settings; migration 0003 jobs.runner; app/runners/
+  (local.py = the Phase 4 launcher moved unchanged, colab.py); app/jobs.py keeps only the queue;
+  app/exchange.py (folder format), app/sync_agent.py (PC side, background thread in the API),
+  app/colab_worker.py + scripts/colab_worker.py (Colab side), notebooks/colab_runner.ipynb;
+  importer split into import_folder (shared) + import_match (CLI), chunks no longer copied;
+  failure wording moved to app/pipeline/failures.py; POST .../process_locally; deleting a match on
+  Colab allowed (Colab told to stop); status text says where a match runs; docs/processing.md
+  (switching guide). Drive + Colab set up on the dev machine (My Drive/Tennex_gpu with the 4 model
+  files). Tests: 386 passed, 1 skipped (25 new in test_colab_mode.py: full round trip with a temp
+  folder as Drive and a fake pipeline, progress, waiting for sync and timeout, failure + retry
+  resuming in the same folder, contract-breaking results, queue moving on, tidying, Colab claim /
+  cancel / takeover / heartbeat, API actions, migration backfill). One existing test now patches
+  popen_worker in app/runners/local.py instead of app/jobs.py (same code, moved).

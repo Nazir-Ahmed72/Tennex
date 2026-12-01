@@ -21,8 +21,9 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import Settings
 from app.contracts.manifest import StageName
-from app.db.models import Job, JobStatus, Match, MatchStatus
+from app.db.models import Job, JobRunner, JobStatus, Match, MatchStatus
 from app.jobs import active_job, fail_job, start_worker_if_idle
+from app.pipeline.failures import describe_failure
 from app.results import apply_video_info, load_results
 
 logger = logging.getLogger(__name__)
@@ -68,6 +69,7 @@ def claim_job(db: Session, match: Match) -> Job:
         job = Job(match_id=match.id)
         db.add(job)
     job.status, job.pid, job.error = JobStatus.RUNNING.value, os.getpid(), None
+    job.runner = JobRunner.LOCAL.value  # this process is the local runner, also when started by hand
     job.started_at = job.started_at or _now()
     match.status, match.error_message = MatchStatus.PROCESSING.value, None
     db.commit()
@@ -94,12 +96,8 @@ def _fail(factory: sessionmaker[Session], job_id: int, message: str) -> None:
         db.commit()
 
 
-def failure_message(exc: BaseException, stage: StageName | None) -> str:
-    """FR17.16: the owner sees the stage and the reason."""
-    where = f" at the {stage.value} stage" if stage else ""
-    cause = getattr(exc, "cause", None) or exc  # StageFailed carries the original error
-    reason = str(cause) or type(cause).__name__
-    return f"Processing stopped{where}: {reason}"
+# Kept under its Phase 4 name; the wording lives in the orchestrator so the Colab side shares it.
+failure_message = describe_failure
 
 
 def process_match(settings: Settings, factory: sessionmaker[Session], match_id: int,

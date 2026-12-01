@@ -25,9 +25,10 @@ from starlette.concurrency import run_in_threadpool
 
 from app.api.deps import can_access_match
 from app.contracts.messages import MessageType, WsMessage
-from app.db.models import JobStatus, Match, MatchStatus, User, UserStatus
+from app.db.models import Job, JobRunner, JobStatus, Match, MatchStatus, User, UserStatus
 from app.db.session import get_session_factory
 from app.jobs import fail_stale_jobs, latest_job
+from app.runners import colab
 from app.security import TokenError, decode_access_token
 
 logger = logging.getLogger(__name__)
@@ -77,8 +78,17 @@ def snapshot(match_id: int) -> dict[str, Any] | None:
             "status": match.status,
             "progress": round(job.progress if job else match.progress, 4),
             "stage": job.stage if job else None,
-            "message": match.error_message or STATUS_TEXT.get(match.status, match.status),
+            "message": match.error_message or _status_text(match, job),
         }
+
+
+def _status_text(match: Match, job: Job | None) -> str:
+    """The line shown on the status page; while processing it also says WHERE (Phase 4b)."""
+    if match.status != MatchStatus.PROCESSING.value or job is None:
+        return STATUS_TEXT.get(match.status, match.status)
+    if job.runner == JobRunner.COLAB.value:
+        return colab.STAGE_TEXT.get(job.stage, "Processing on Google Colab")
+    return "Processing on this PC"
 
 
 def _message(match_id: int, kind: MessageType, payload: dict[str, Any]) -> str:

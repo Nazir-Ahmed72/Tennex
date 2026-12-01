@@ -4,7 +4,7 @@ Tables (migration that created them):
     matches        0001, extended in 0002 (owner, visibility, tournament, players, surface, ...)
     users          0002  accounts and roles (SRS Module 9 FE-11, FE-12, FE-17; FR22; SEC-3..5)
     tournaments    0002  organizer tournaments (FR6.3)
-    jobs           0002  one processing run of a match (FR17.1, FR17.16)
+    jobs           0002  one processing run of a match (FR17.1, FR17.16); runner added in 0003
     events         0002  accepted Module 6 events (contracts/events.Event)
     game_states    0002  Module 5 states after every score change (contracts/game_state.GameState)
     settings       0002  key/value configuration, e.g. engine thresholds (FR16.2)
@@ -115,6 +115,14 @@ class JobStatus(str, enum.Enum):
     FAILED = "failed"
 
 
+class JobRunner(str, enum.Enum):
+    """Where a job is processed (docs/processing.md). Set when the job starts, from
+    PROCESSING_MODE, or earlier when the user asks for a specific place ("process on this PC")."""
+
+    LOCAL = "local"  # scripts/worker.py on this PC
+    COLAB = "colab"  # Google Colab through the Drive exchange folder
+
+
 # ---------------------------------------------------------------- tables
 
 
@@ -219,6 +227,8 @@ class Job(Base):
     match_id: Mapped[int] = mapped_column(ForeignKey("matches.id", ondelete="CASCADE"), index=True)
     stage: Mapped[str | None] = mapped_column(String(30), nullable=True)  # current StageName value
     status: Mapped[str] = mapped_column(String(20), default=JobStatus.QUEUED.value, index=True)
+    # JobRunner value; None while queued and not yet assigned (added in migration 0003).
+    runner: Mapped[str | None] = mapped_column(String(10), nullable=True)
     progress: Mapped[float] = mapped_column(Float, default=0.0)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)  # shown to the owner (FR17.16)
     pid: Mapped[int | None] = mapped_column(Integer, nullable=True)

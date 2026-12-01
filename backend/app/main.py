@@ -25,6 +25,7 @@ from app.db.session import get_session_factory, init_db
 from app.jobs import start_worker_if_idle
 from app.logging_config import setup_logging
 from app.security import check_jwt_secret
+from app.sync_agent import SyncAgent, describe_mode
 
 API_TITLE = "Tennex API"
 API_VERSION = "0.4.0"
@@ -46,8 +47,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # queued job starts if nothing is running (e.g. after the PC was restarted).
         with get_session_factory()() as db:
             start_worker_if_idle(settings, db)
+        logger.info("Processing mode: %s", describe_mode(settings))
+        # The sync agent talks to Colab through the Drive folder (Phase 4b). It runs whenever
+        # EXCHANGE_DIR is set, also in local mode, so jobs already on Colab still come back.
+        agent = SyncAgent(settings, get_session_factory()) if settings.exchange_dir else None
+        if agent:
+            agent.start()
         logger.info("Tennex API ready")
         yield
+        if agent:
+            agent.stop()
 
     app = FastAPI(title=API_TITLE, version=API_VERSION, lifespan=lifespan)
     app.state.settings = settings

@@ -9,7 +9,6 @@ import textwrap
 import pytest
 from sqlalchemy import select
 
-from app import jobs
 from app.contracts.events import Event, EventType
 from app.contracts.game_state import GameState, MatchPhase
 from app.contracts.manifest import RunManifest, StageName, VideoInfo, save_manifest
@@ -19,6 +18,7 @@ from app.db.models import EventRow, GameStateRow, Job, JobStatus, Match, MatchSt
 from app.jobs import STALE_WORKER_MESSAGE, pid_alive, start_worker_if_idle
 from app.pipeline.orchestrator import StageFailed
 from app.results import load_results, state_times
+from app.runners import local as local_runner
 from app.storage import EVENTS_NAME, GAME_STATES_NAME, manifest_path, result_path
 from app.worker import failure_message, process_match
 
@@ -260,9 +260,10 @@ def test_popen_worker_starts_detached_process(tmp_settings, tmp_path, monkeypatc
         import sys
         open({str(marker)!r}, "w").write(" ".join(sys.argv[1:]))
     """))
-    monkeypatch.setattr(jobs, "WORKER_SCRIPT", script)
+    # popen_worker moved from app/jobs.py to app/runners/local.py in Phase 4b (same code).
+    monkeypatch.setattr(local_runner, "WORKER_SCRIPT", script)
     settings = dataclasses.replace(tmp_settings, vision_python=type(tmp_path)(sys.executable))
-    pid = jobs.popen_worker(settings, 7)
+    pid = local_runner.popen_worker(settings, 7)
     assert pid > 0
     for _ in range(100):
         if marker.exists() and marker.read_text():

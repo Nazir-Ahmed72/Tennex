@@ -24,6 +24,10 @@ VALID_TTS_ENGINES = ("coqui", "elevenlabs")
 DEFAULT_JWT_EXPIRE_MINUTES = 30
 # Python of the vision environment; the API starts scripts/worker.py with it (refinement 1).
 DEFAULT_VISION_PYTHON = ".venv-vision/Scripts/python.exe"
+# Where new matches are processed (docs/processing.md):
+#   local  this PC runs scripts/worker.py (default)
+#   colab  the job is sent to Google Colab through the Drive exchange folder (EXCHANGE_DIR)
+PROCESSING_MODES = ("local", "colab")
 
 
 @dataclass(frozen=True)
@@ -38,6 +42,8 @@ class Settings:
     jwt_secret: str
     jwt_expire_minutes: int
     vision_python: Path
+    processing_mode: str  # "local" or "colab"
+    exchange_dir: Path | None  # the synced Google Drive folder used in colab mode; None = not set up
     anthropic_api_key: str
     anthropic_commentary_model: str
     anthropic_report_model: str
@@ -97,6 +103,13 @@ def load_settings(env: Mapping[str, str] | None = None, root: Path = REPO_ROOT) 
 
     origins = tuple(o.strip() for o in get("CORS_ORIGINS", "http://localhost:5173").split(",") if o.strip())
 
+    processing_mode = get("PROCESSING_MODE", "local").lower()
+    if processing_mode not in PROCESSING_MODES:
+        raise ValueError(f"PROCESSING_MODE must be one of {PROCESSING_MODES}, got {processing_mode!r}")
+    exchange_text = get("EXCHANGE_DIR")
+    if processing_mode == "colab" and not exchange_text:
+        raise ValueError("PROCESSING_MODE=colab needs EXCHANGE_DIR (the synced Drive folder, see docs/processing.md)")
+
     return Settings(
         database_url=_resolve_sqlite_url(get("DATABASE_URL", "sqlite:///data/tennex.db"), root),
         data_dir=_resolve_path(get("DATA_DIR", "data"), root),
@@ -110,6 +123,8 @@ def load_settings(env: Mapping[str, str] | None = None, root: Path = REPO_ROOT) 
         jwt_secret=get("JWT_SECRET"),
         jwt_expire_minutes=int(expire_text),
         vision_python=_resolve_path(get("VISION_PYTHON", DEFAULT_VISION_PYTHON), root),
+        processing_mode=processing_mode,
+        exchange_dir=_resolve_path(exchange_text, root) if exchange_text else None,
         anthropic_api_key=get("ANTHROPIC_API_KEY"),
         anthropic_commentary_model=get("ANTHROPIC_COMMENTARY_MODEL"),
         anthropic_report_model=get("ANTHROPIC_REPORT_MODEL"),

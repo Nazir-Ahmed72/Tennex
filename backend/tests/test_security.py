@@ -81,6 +81,7 @@ def test_api_never_imports_model_libraries():
         "import sys, app.main, app.api.deps, app.accounts, app.importer\n"
         "app.main.create_app  # noqa\n"
         "forbidden = ('torch', 'ultralytics', 'catboost', 'scenedetect', 'app.worker', 'app.pipeline.orchestrator',\n"
+        "             'app.colab_worker',\n"
         "             'app.pipeline.vision', 'app.pipeline.ball', 'app.pipeline.players', 'app.pipeline.court')\n"
         "print(','.join(m for m in forbidden if m in sys.modules))"
     )

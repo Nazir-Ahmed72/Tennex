@@ -26,6 +26,7 @@ from app.contracts.events import Event
 from app.db.models import (
     EventRow,
     GameStateRow,
+    JobRunner,
     JobStatus,
     Match,
     MatchRound,
@@ -38,7 +39,8 @@ from app.db.models import (
     Visibility,
 )
 from app.db.records import row_to_event, row_to_state
-from app.jobs import active_job, queue_job, start_worker_if_idle
+from app.exchange import request_cancel
+from app.jobs import active_job, fail_job, queue_job, start_worker_if_idle
 from app.media import InvalidVideo, inspect_video
 from app.storage import delete_match_files, match_dir, overlay_path, raw_video_path, set_aside_leftovers
 
@@ -219,11 +221,17 @@ def get_match(match: OwnedMatch) -> Match:
 @router.delete("/{match_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_match(match: OwnedMatch, user: CurrentUser, db: DbSession, settings: AppSettings) -> Response:
     """Remove the match, its jobs, events and states (database cascade) and all its files.
-    A match being processed cannot be deleted: the worker is still writing its files."""
+
+    A match being processed on this PC cannot be deleted: the worker is still writing its
+    files. A match on Colab can: Colab is asked to stop and the sync agent removes its folder.
+    """
     job = active_job(db, match.id)
     if job is not None and job.status == JobStatus.RUNNING.value:
-        raise api_error(status.HTTP_409_CONFLICT, "match_processing",
-                        "This match is being processed. Delete it after processing ends")
+        if job.runner != JobRunner.COLAB.value:
+            raise api_error(status.HTTP_409_CONFLICT, "match_processing",
+                            "This match is being processed. Delete it after processing ends")
+        if settings.exchange_dir is not None:
+            request_cancel(settings.exchange_dir, match.id)
     match_id = match.id
     db.delete(match)
     db.commit()
@@ -238,6 +246,30 @@ def retry_match(match: OwnedMatch, db: DbSession, settings: AppSettings) -> Matc
     if match.status != MatchStatus.FAILED.value or active_job(db, match.id) is not None:
         raise api_error(status.HTTP_409_CONFLICT, "not_failed", "Only a failed match can be processed again")
     queue_job(db, match)
+    db.commit()
+    start_worker_if_idle(settings, db)
+    db.refresh(match)
+    return match
+
+
+@router.post("/{match_id}/process_locally", response_model=MatchOut)
+def process_locally(match: OwnedMatch, db: DbSession, settings: AppSettings) -> Match:
+    """Phase 4b: "process on this PC instead" for a match that is queued for, or running on, Colab
+    (e.g. when Colab is unavailable), or a failed match. Colab is asked to stop; the match starts
+    again from the beginning on this PC, because Colab's partial work is on Drive, not here."""
+    job = active_job(db, match.id)
+    if job is not None and job.status == JobStatus.QUEUED.value and job.runner != JobRunner.COLAB.value:
+        job.runner = JobRunner.LOCAL.value  # not started yet: just pin it to this PC
+    elif job is not None and job.runner == JobRunner.COLAB.value:
+        if settings.exchange_dir is not None:
+            request_cancel(settings.exchange_dir, match.id)
+        fail_job(db, job, "Moved to this PC by the user")
+        queue_job(db, match, runner=JobRunner.LOCAL)
+    elif job is None and match.status == MatchStatus.FAILED.value:
+        queue_job(db, match, runner=JobRunner.LOCAL)
+    else:
+        raise api_error(status.HTTP_409_CONFLICT, "not_movable",
+                        "Only a match waiting for or running on Colab, or a failed match, can be moved to this PC")
     db.commit()
     start_worker_if_idle(settings, db)
     db.refresh(match)
