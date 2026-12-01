@@ -22,7 +22,8 @@ from pydantic import Field, model_validator
 
 from app.contracts.common import NonNegativeInt, StrictModel, utcnow
 
-MANIFEST_SCHEMA_VERSION = 1
+# v2 (2026-12-01) added the BOUNCE_RULES and EVENTS stages. v1 manifests (no such stages) still load.
+MANIFEST_SCHEMA_VERSION = 2
 
 
 class StageName(str, enum.Enum):
@@ -30,6 +31,10 @@ class StageName(str, enum.Enum):
     BALL = "ball"
     COURT = "court"
     PLAYERS = "players"
+    # Stages without their own per-frame track (refinement 2). They are run in one step, not in
+    # chunks; total_chunks stays 0 and `output` names the file they write.
+    BOUNCE_RULES = "bounce_rules"  # rewrites ball.parquet's is_bounce; model output kept in ball_model.parquet
+    EVENTS = "events"  # Modules 6 + 5: events.jsonl, gate_rejections.jsonl, game_states.jsonl
 
 
 class StageStatus(str, enum.Enum):
@@ -102,7 +107,7 @@ def chunk_frame_range(index: int, chunk_size: int, frame_count: int) -> tuple[in
 
 
 class RunManifest(StrictModel):
-    schema_version: Literal[1] = MANIFEST_SCHEMA_VERSION
+    schema_version: Literal[1, 2] = MANIFEST_SCHEMA_VERSION  # saving always writes the current version
     match_id: int = Field(gt=0)
     video: VideoInfo
     stages: dict[StageName, StageManifest] = Field(default_factory=dict)
@@ -112,6 +117,7 @@ class RunManifest(StrictModel):
 def save_manifest(manifest: RunManifest, path: Path) -> None:
     """Write atomically (temp file + rename) so a disconnect never leaves a broken manifest."""
     manifest.updated_at = utcnow()
+    manifest.schema_version = MANIFEST_SCHEMA_VERSION  # a loaded v1 manifest is upgraded on save
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(manifest.model_dump_json(indent=2), encoding="utf-8")

@@ -159,9 +159,15 @@ Events must follow these rules (the model enforces them):
 `status`, `progress`, `event`, `score`, `commentary` or `error`.
 `backend/app/contracts/messages.py` lists the payload for each type.
 
-**RunManifest:**
+**RunManifest (schema_version 2):**
 
 - Records the video info and, for each stage, its status, model, device, chunk size and completed chunks.
+- Stages, in processing order: `frames`, `ball`, `court`, `players` (chunked, one Parquet track each),
+  then `bounce_rules` and `events` (one step each; `total_chunks` is 0 and `output` names the file
+  they wrote: `bounce_report.json`, `events.jsonl`). Version 2 added these last two stages.
+- A one-step stage is redone when a stage it reads finished after it started (for example the
+  ball stage was re-run): see `stage_is_fresh` in `backend/app/pipeline/stages.py`.
+- Version 1 manifests still load and are saved as version 2.
 - It is written atomically.
 - A restarted run continues from `next_chunk()`.
 

@@ -19,6 +19,10 @@ from app.contracts.tracks import TRACK_SCHEMAS
 
 AREAS = ("raw", "tracks", "media")
 MANIFEST_NAME = "manifest.json"
+# Module 5 + 6 results, next to the tracks in data/tracks/<id>/ (contracts/README.md section 2).
+EVENTS_NAME = "events.jsonl"
+GATE_REJECTIONS_NAME = "gate_rejections.jsonl"
+GAME_STATES_NAME = "game_states.jsonl"
 RAW_VIDEO_NAME = "video.mp4"
 OVERLAY_NAME = "tracks_overlay.mp4"
 ORPHANS_DIR = "orphans"
@@ -64,6 +68,13 @@ def delete_match_files(data_dir: Path, match_id: int) -> None:
         shutil.rmtree(match_dir(data_dir, area, match_id), ignore_errors=True)
 
 
+def result_path(data_dir: Path, match_id: int, name: str) -> Path:
+    """A results file of a match, e.g. result_path(d, 7, EVENTS_NAME) -> data/tracks/7/events.jsonl."""
+    if name not in (EVENTS_NAME, GATE_REJECTIONS_NAME, GAME_STATES_NAME):
+        raise ValueError(f"Unknown results file {name!r}")
+    return match_dir(data_dir, "tracks", match_id) / name
+
+
 def raw_video_path(data_dir: Path, match_id: int, create_dir: bool = False) -> Path:
     """Where an uploaded video is stored: data/raw/<id>/video.mp4. A fixed name keeps user-supplied
     file names out of paths; the original name is kept in matches.source_uri."""
@@ -83,13 +94,16 @@ def set_aside_leftovers(data_dir: Path, match_id: int) -> list[Path]:
     files with the old run, and the resume logic would skip stages it never ran. Nothing is
     deleted: the moved folders can still be imported (scripts/import_tracks.py).
     """
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
-    moved = []
-    for area in AREAS:
-        folder = match_dir(data_dir, area, match_id)
-        if folder.exists():
-            target = data_dir / ORPHANS_DIR / f"{area}_{match_id}_{stamp}"
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(folder), str(target))
-            moved.append(target)
-    return moved
+    return [moved for area in AREAS if (moved := set_aside(data_dir, area, match_id)) is not None]
+
+
+def set_aside(data_dir: Path, area: str, match_id: int) -> Path | None:
+    """Move one area's folder of a match to data/orphans/<area>_<id>_<UTC time>; None if absent."""
+    folder = match_dir(data_dir, area, match_id)
+    if not folder.exists():
+        return None
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
+    target = data_dir / ORPHANS_DIR / f"{area}_{match_id}_{stamp}"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(folder), str(target))
+    return target

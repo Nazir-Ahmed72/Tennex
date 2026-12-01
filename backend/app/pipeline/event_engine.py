@@ -36,6 +36,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from app import storage
 from app.config import Settings
 from app.contracts.common import Point2D
 from app.contracts.court import SERVICE_LINE_Y_M
@@ -76,9 +77,9 @@ GATE_WINDOW_FRAMES = 20
 GATE_MIN_BALL_RATIO = 0.4
 GATE_MIN_PLAYERS_RATIO = 0.5
 
-EVENTS_NAME = "events.jsonl"
-REJECTIONS_NAME = "gate_rejections.jsonl"
-STATES_NAME = "game_states.jsonl"
+EVENTS_NAME = storage.EVENTS_NAME
+REJECTIONS_NAME = storage.GATE_REJECTIONS_NAME
+STATES_NAME = storage.GAME_STATES_NAME
 
 
 @dataclass
@@ -510,17 +511,24 @@ def _write_jsonl(path: Path, rows: list) -> None:
 
 
 def run_events(settings: Settings, match_id: int, keeper: ScoreKeeper | None = None) -> EventEngine:
-    """Modules 6 + 5 on a processed match. Writes events.jsonl, gate_rejections.jsonl and game_states.jsonl."""
-    tracks = load_tracks(settings, match_id)
-    hits = load_hits(settings, match_id, tracks)
-    engine = EventEngine(match_id, tracks, keeper or ScoreKeeper(match_id))
-    points = build_points(hits, build_bounces(tracks), tracks)
-    engine.points = points
-    engine.process(points)
-    folder = track_path(settings.data_dir, match_id, "ball").parent
-    _write_jsonl(folder / EVENTS_NAME, engine.events)
-    _write_jsonl(folder / REJECTIONS_NAME, engine.rejections)
-    _write_jsonl(folder / STATES_NAME, engine.states)
+    """Modules 6 + 5 on a processed match. Writes events.jsonl, gate_rejections.jsonl and game_states.jsonl.
+
+    [CHANGE orchestrator 2026-12-01] Recorded in the manifest as the EVENTS stage (refinement 2).
+    """
+    from app.contracts.manifest import StageName
+    from app.pipeline.stages import record_step
+
+    with record_step(settings, match_id, StageName.EVENTS, output=EVENTS_NAME):
+        tracks = load_tracks(settings, match_id)
+        hits = load_hits(settings, match_id, tracks)
+        engine = EventEngine(match_id, tracks, keeper or ScoreKeeper(match_id))
+        points = build_points(hits, build_bounces(tracks), tracks)
+        engine.points = points
+        engine.process(points)
+        folder = track_path(settings.data_dir, match_id, "ball").parent
+        _write_jsonl(folder / EVENTS_NAME, engine.events)
+        _write_jsonl(folder / REJECTIONS_NAME, engine.rejections)
+        _write_jsonl(folder / STATES_NAME, engine.states)
     logger.info("match %s: %d points, %d events, %d rejected, score %s", match_id, len(points),
                 len(engine.events), len(engine.rejections), engine.keeper.score_text())
     return engine

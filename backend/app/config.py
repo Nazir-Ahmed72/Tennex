@@ -22,6 +22,8 @@ VALID_DEVICES = ("auto", "cpu", "cuda")
 VALID_TTS_ENGINES = ("coqui", "elevenlabs")
 # SEC-6: a session ends after 30 minutes without activity; the client renews its token while active.
 DEFAULT_JWT_EXPIRE_MINUTES = 30
+# Python of the vision environment; the API starts scripts/worker.py with it (refinement 1).
+DEFAULT_VISION_PYTHON = ".venv-vision/Scripts/python.exe"
 
 
 @dataclass(frozen=True)
@@ -35,6 +37,7 @@ class Settings:
     cors_origins: tuple[str, ...]
     jwt_secret: str
     jwt_expire_minutes: int
+    vision_python: Path
     anthropic_api_key: str
     anthropic_commentary_model: str
     anthropic_report_model: str
@@ -106,6 +109,7 @@ def load_settings(env: Mapping[str, str] | None = None, root: Path = REPO_ROOT) 
         # without a strong secret (app.security.check_jwt_secret).
         jwt_secret=get("JWT_SECRET"),
         jwt_expire_minutes=int(expire_text),
+        vision_python=_resolve_path(get("VISION_PYTHON", DEFAULT_VISION_PYTHON), root),
         anthropic_api_key=get("ANTHROPIC_API_KEY"),
         anthropic_commentary_model=get("ANTHROPIC_COMMENTARY_MODEL"),
         anthropic_report_model=get("ANTHROPIC_REPORT_MODEL"),

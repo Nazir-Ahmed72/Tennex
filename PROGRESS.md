@@ -4,16 +4,24 @@ Single place that records what is built, what remains and what was decided. Read
 session and update it after every step (date, what changed, test result). Requirements live in
 docs/Tennex_SRS.pdf and docs/Tennex_Scope.pdf; module numbers follow the scope (1-11).
 
-Last full code review: 2026-11-30. Unit tests: 306 passed, 1 skipped (matplotlib not installed).
+Last full code review: 2026-11-30. Unit tests: 361 passed, 1 skipped (matplotlib not installed).
 
 ## How the pipeline runs today
 
-Two CLI steps, no web app yet. Vision needs .venv-vision (numpy 1.26, opencv 4.11, torch) and the
+Through the web app: an upload queues a job and the API starts scripts/worker.py in .venv-vision,
+which runs app/pipeline/orchestrator.run_match (frames -> ball -> court -> players -> bounce rules
+-> events), writes progress to the jobs table and loads events and game states into the database.
+One job at a time, oldest first; the WebSocket /ws/matches/{id} streams the status. Vision needs
+.venv-vision (numpy 1.26, opencv 4.11, torch, plus SQLAlchemy/psycopg for the worker) and the
 TennisProject clone in third_party/; the web backend uses .venv (numpy 2, opencv 5).
 
+The CLI steps still work for development:
+
+    .venv-vision\Scripts\python scripts\worker.py --match-id N        (whole pipeline for a DB match)
     .venv-vision\Scripts\python scripts\run_vision.py --match-id N --video data\clips\x.mp4
     .venv-vision\Scripts\python scripts\run_events.py --match-id N
     .venv\Scripts\python scripts\render_tracks.py --match-id N
+    .venv\Scripts\python scripts\import_tracks.py --match-id N --from <Colab data/tracks/<id> folder>
 
 Results are files: data/raw/<id>/ (video copy), data/tracks/<id>/ (frames/ball/court/players
 .parquet, manifest.json, chunks/, ball_model.parquet, bounce_report.json, events.jsonl,
@@ -33,7 +41,7 @@ heavy runs go to Colab T4 (notebooks/).
 | 6 Event engine | Implemented, low recall | Ace, fault, double fault, net fault, winner, unforced error, gatekeeper, in/out with uncertainty and close_call flag. Missing: LET/net contact, in_out_call emission, replay/non-play filter. Match 6 (90 s): 1 event. |
 | 7 Commentary | Not started (deferred) | Only config keys (Anthropic and Groq). |
 | 8 TTS | Not started (deferred) | Only config keys (Coqui, ElevenLabs). |
-| 9 Web app | In progress | Phase 1 done: DB schema (migration 0002). Phase 2 done: FastAPI app factory, JWT auth (sign-up, sign-in with lockout, me, refresh), admin approvals, role and ownership checks, create_admin CLI. Phase 3 done: upload (streamed, MP4 <= 4 GB, OpenCV check, job queued), own/admin/public lists, delete, events, game states, video and overlay with Range. Next: worker + orchestrator (Phase 4); uploads stay queued until then. No frontend yet. |
+| 9 Web app | In progress | Phase 1 done: DB schema (migration 0002). Phase 2 done: FastAPI app factory, JWT auth (sign-up, sign-in with lockout, me, refresh), admin approvals, role and ownership checks, create_admin CLI. Phase 3 done: upload (streamed, MP4 <= 4 GB, OpenCV check, job queued), own/admin/public lists, delete, events, game states, video and overlay with Range. Phase 4 done: orchestrator run_match, worker + FIFO launcher with dead-worker detection, retry, Colab import, WebSocket status. Next: play/non-play (Phase 5). No frontend yet. |
 | 10 PDF report | Not started | |
 | 11 Highlights | Not started | Includes auto-zoom close-call replay. |
 | Evaluation TS-1..14 | Not started | No labels, no evaluate script. |
@@ -77,17 +85,45 @@ app/api/ (deps, errors, schemas, routes/), app/security.py, app/accounts.py, scr
 | GET /api/matches/{id}/events | owner or admin | Event contracts by t_ms; events replaced by a manual correction left out |
 | GET /api/matches/{id}/game_states | owner or admin | [{t_ms, state: GameState}] by t_ms |
 | GET /api/matches/{id}/video, /overlay | owner or admin | FileResponse with HTTP Range (206/416), path must stay inside DATA_DIR |
+| POST /api/matches/{id}/retry | owner or admin | FR17.16: a failed match is queued again (finished stages are kept); 409 otherwise |
+| WS /ws/matches/{id} | owner or admin | FR7.1, FR7.3: first client message {"token"}; then WsMessage status {status, progress, stage, message} on every change and error {message, stage} on failure; closes 1000 when completed/failed, 4401 no token, 4404 not allowed or missing |
 
 Upload details: the file is copied 1 MB at a time to data/raw/<id>/video.mp4 (written as .part and
 renamed after the OpenCV check; the original name is kept in source_uri). fps, size and an
 estimated duration come from the header; the exact frame_count is set by Module 1 in the worker.
 The match is created Registered, then set Queued with a queued job (app/jobs.py); nothing is
-left behind when validation fails. app/jobs.start_worker_if_idle is the Phase 4 hook (it only
-logs for now). If data/raw|tracks|media/<new id> already exists (CLI runs before the database was
+left behind when validation fails. If data/raw|tracks|media/<new id> already exists (CLI runs before the database was
 used, e.g. ids 1-6 on the dev machine), those folders are moved to data/orphans/<area>_<id>_<time>
 so old tracks are never resumed as if they belonged to the new upload.
 Public viewing of a match's video, events and score without sign-in (FR4, FR22.9) is not built:
 every per-match endpoint is owner/admin only until the 60% milestone.
+
+## Processing (worker and orchestrator, Phase 4)
+
+- app/pipeline/orchestrator.run_match(settings, match_id, on_progress, video=, best_of=, force=)
+  runs frames, ball, court, players, bounce_rules, events. Chunked stages skip when done; the two
+  step stages (manifest v2, recorded by stages.record_step) rerun when an upstream stage finished
+  after they started (stage_is_fresh). on_progress gets (stage, overall 0..1) from STAGE_WEIGHTS.
+  A failure is raised as StageFailed(stage, cause).
+- bounce_rules.refine_match no longer compares file modification times: the backup
+  ball_model.parquet is current when the last BOUNCE_RULES run started after the BALL stage
+  finished. undo_match removes the stage. Manifests from before v2 still use the old mtime record.
+- app/jobs.py: start_worker_if_idle starts scripts/worker.py with VISION_PYTHON (default
+  .venv-vision/Scripts/python.exe) for the oldest queued job when none is running, stores the pid,
+  logs to logs/worker_<id>.log. Called on upload, on retry, at API start and by the worker when
+  it finishes (so the queue moves without the API). A running job whose pid is gone is failed with
+  a clear message (checked by the launcher and by the WebSocket poll), so a crash never blocks
+  the queue. Two simultaneous uploads could in theory both launch; acceptable for one machine.
+- app/worker.process_match: claims the job, ProgressWriter writes stage/progress to jobs and
+  matches (at most once a second per stage), app/results.load_results replaces the match's events
+  and game_states rows from the JSONL files (state t_ms = its event's t_ms, 0 at the start),
+  exact video metadata from the manifest; failure -> job and match failed with "Processing
+  stopped at the <stage> stage: <reason>" (FR17.16).
+- app/importer.import_match (scripts/import_tracks.py, runs in .venv): validates every track with
+  read_track, the manifest and both JSONL files; copies the folder into data/tracks/<id>/ (old
+  folder to data/orphans/), renumbers manifest and results to the match, points the manifest at
+  the uploaded video, warns when frame counts differ by more than 2 %, loads the DB and closes the
+  queued job as "imported". The match must exist (upload first) and must not be running.
 
 Errors are `{"detail": {"code", "message"}}`. A wrong role gets 403 "You don't have permission to
 view this page" (FR22.11); 422 validation errors name every invalid field (USE-3). The account is
@@ -148,3 +184,17 @@ Constraint: pretrained models only, no fine-tuning.
   Smoke test: the 10 s 720p clip uploaded through uvicorn (scratch SQLite + scratch data dir),
   stored copy byte-identical, Range answered 206, .avi refused. Tests: 306 passed, 1 skipped
   (67 new in test_api_matches.py, including every match endpoint x every non-admin role refused).
+- 2026-12-01: Phase 4 (refinements 1 and 2). StageName + BOUNCE_RULES, EVENTS (manifest v2, JSON
+  regenerated, contracts/README updated); orchestrator.run_match; record_step/stage_is_fresh;
+  refine_match/undo_match on the manifest stage (mtime only for pre-v2); run_events records its
+  stage; result file names moved to storage.py; app/results.py, app/jobs.py (launcher, pid check),
+  app/worker.py + scripts/worker.py, app/importer.py + scripts/import_tracks.py, POST .../retry,
+  WS /ws/matches/{id}; VISION_PYTHON setting; SQLAlchemy + psycopg added to requirements-vision.txt
+  and installed in .venv-vision. Tests: 361 passed, 1 skipped (55 new: test_orchestrator,
+  test_bounce_manifest, test_worker, test_importer, test_api_status; the isolation test now also
+  forbids app.worker and the orchestrator in the API process).
+  End-to-end on CPU (scratch SQLite + data dir, real uvicorn and real worker): video1_10s_720p.mp4
+  uploaded over HTTP, the API started the worker, 39 min in total (ball 21 min, court 17 min,
+  players 1 min, bounce rules + events < 1 s); match completed with frame_count 300; 7 hits,
+  bounces 7 -> 6; 1 event (first-serve fault, out by 1.77 m, t=2.03 s) and 2 game states served by
+  /events and /game_states; the WebSocket sent the completed status and closed; worker exited.

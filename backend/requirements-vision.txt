@@ -11,6 +11,9 @@ pandas==2.3.3
 pyarrow==25.0.1
 pydantic==2.14.1
 python-dotenv==1.2.4
+# The worker (scripts/worker.py) reports job progress and loads results into the database.
+SQLAlchemy==2.0.54
+psycopg[binary]==3.3.6
 opencv-python==4.11.0.86
 scipy==1.15.3
 sympy==1.14.0

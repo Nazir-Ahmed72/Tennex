@@ -1,4 +1,5 @@
-"""Chunked, resumable execution of a heavy stage (ball, court, players).
+"""Chunked, resumable execution of a heavy stage (ball, court, players), and the manifest record
+of single-step stages (bounce rules, events; see record_step).
 
 A stage processes the video in chunks of `chunk_size` frames. Each finished
 chunk is written to data/tracks/<match_id>/chunks/<stage>/<index>.parquet and
@@ -10,7 +11,8 @@ merged, post-processed by `finalize`, and written to <stage>.parquet.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pandas as pd
@@ -28,7 +30,7 @@ from app.contracts.manifest import (
     load_manifest,
     save_manifest,
 )
-from app.contracts.tracks import empty_track, read_track, write_track
+from app.contracts.tracks import TRACK_SCHEMAS, empty_track, read_track, write_track
 from app.storage import chunk_path, manifest_path, track_path
 
 logger = logging.getLogger(__name__)
@@ -48,14 +50,63 @@ def load_match_manifest(settings: Settings, match_id: int) -> RunManifest:
     return load_manifest(path)
 
 
+def stage_output_path(settings: Settings, match_id: int, stage: StageName, output: str | None) -> Path | None:
+    """The file a finished stage wrote: <track>.parquet for track stages, else its recorded output."""
+    if stage.value in TRACK_SCHEMAS:
+        return track_path(settings.data_dir, match_id, stage.value)
+    return manifest_path(settings.data_dir, match_id).with_name(output) if output else None
+
+
 def stage_is_done(settings: Settings, match_id: int, stage: StageName) -> bool:
     manifest = load_match_manifest(settings, match_id)
     st = manifest.stages.get(stage)
-    return (
-        st is not None
-        and st.status == StageStatus.DONE
-        and track_path(settings.data_dir, match_id, stage.value).exists()
-    )
+    if st is None or st.status != StageStatus.DONE:
+        return False
+    out = stage_output_path(settings, match_id, stage, st.output)
+    return out is not None and out.exists()
+
+
+def stage_is_fresh(settings: Settings, match_id: int, stage: StageName, upstream: Iterable[StageName]) -> bool:
+    """Done, and started after every upstream stage last finished.
+
+    A step stage (bounce rules, events) reads the tracks of earlier stages; if one of those was
+    re-run after it, its output is stale and it must run again.
+    """
+    if not stage_is_done(settings, match_id, stage):
+        return False
+    stages = load_match_manifest(settings, match_id).stages
+    started = stages[stage].started_at
+    for up in upstream:
+        finished = stages[up].finished_at if up in stages else None
+        if finished is None or started is None or started < finished:
+            return False
+    return True
+
+
+@contextmanager
+def record_step(settings: Settings, match_id: int, stage: StageName, output: str) -> Iterator[None]:
+    """Record a single-step stage in the manifest: running, then done (or failed with the error).
+
+    Used for stages that run in one go (bounce rules, events) so they are resumable and visible
+    to the worker the same way as the chunked stages.
+    """
+    m_path = manifest_path(settings.data_dir, match_id)
+    manifest = load_match_manifest(settings, match_id)
+    st = StageManifest(status=StageStatus.RUNNING, started_at=utcnow(), total_chunks=0)
+    manifest.stages[stage] = st
+    save_manifest(manifest, m_path)
+    try:
+        yield
+    except BaseException as exc:
+        manifest = load_match_manifest(settings, match_id)
+        manifest.stages[stage].status = StageStatus.FAILED
+        manifest.stages[stage].error = f"{type(exc).__name__}: {exc}"
+        save_manifest(manifest, m_path)
+        raise
+    manifest = load_match_manifest(settings, match_id)  # the step itself may have saved the manifest
+    st = manifest.stages[stage]
+    st.status, st.output, st.finished_at = StageStatus.DONE, output, utcnow()
+    save_manifest(manifest, m_path)
 
 
 def _prepare_stage(

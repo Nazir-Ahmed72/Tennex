@@ -35,7 +35,7 @@ from app.contracts.court import DOUBLES_HALF_WIDTH_M, HALF_LENGTH_M, court_half
 from app.contracts.tracks import read_track, write_track
 from app.pipeline.court import homography_from_row
 from app.pipeline.geometry import apply_homography
-from app.storage import track_path
+from app.storage import manifest_path, track_path
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +80,8 @@ PATH_END_GUARD_S = 0.2  # R5: an estimated bounce comes at least this long befor
 
 BACKUP_NAME = "ball_model.parquet"  # the model's original ball track
 REPORT_NAME = "bounce_report.json"
+# Older reports stored ball.parquet's modification time here; only read for pre-v2 manifests.
+LEGACY_MTIME_KEY = "ball_mtime_ns"
 
 
 @dataclass(frozen=True)
@@ -462,28 +464,58 @@ def _report_path(settings: Settings, match_id: int) -> Path:
     return track_path(settings.data_dir, match_id, "ball").with_name(REPORT_NAME)
 
 
-def refine_match(settings: Settings, match_id: int) -> BounceReport:
-    """Refine ball.parquet of a match in place, keeping the model's version as ball_model.parquet."""
-    ball_path = track_path(settings.data_dir, match_id, "ball")
-    backup, report_path = _backup_path(settings, match_id), _report_path(settings, match_id)
+def _backup_is_current(settings: Settings, match_id: int) -> bool:
+    """True when ball_model.parquet already holds the model output behind the current ball.parquet.
 
-    # A ball.parquet written after our last refinement is new model output (e.g. ball stage re-run):
-    # it becomes the new backup. Otherwise the backup is the model output and ball.parquet is ours.
-    last_written = json.loads(report_path.read_text())["ball_mtime_ns"] if report_path.exists() else None
-    if not backup.exists() or last_written != ball_path.stat().st_mtime_ns:
-        shutil.copy2(ball_path, backup)
-
-    model_ball = read_track(backup, "ball")
-    court = read_track(track_path(settings.data_dir, match_id, "court"), "court")
-    players = read_track(track_path(settings.data_dir, match_id, "players"), "players")
-    frames = read_track(track_path(settings.data_dir, match_id, "frames"), "frames")
+    [CHANGE orchestrator 2026-12-01] Decided from the manifest instead of file modification times:
+    the backup is taken at the start of every bounce-rules run, so it is current exactly when the
+    last bounce-rules run started after the ball stage last finished. A ball stage re-run after
+    that wrote new model output, which must become the new backup.
+    """
+    from app.contracts.manifest import StageName
     from app.pipeline.stages import load_match_manifest
 
-    video = load_match_manifest(settings, match_id).video
-    refined, report = refine_bounces(model_ball, court, players, frames["segment_id"].to_numpy(), video.fps,
-                                     video.height)
-    write_track(refined, ball_path, "ball")
-    report_path.write_text(json.dumps({**asdict(report), "ball_mtime_ns": ball_path.stat().st_mtime_ns}, indent=1))
+    if not _backup_path(settings, match_id).exists():
+        return False
+    stages = load_match_manifest(settings, match_id).stages
+    rules, ball = stages.get(StageName.BOUNCE_RULES), stages.get(StageName.BALL)
+    if rules is None:
+        # Manifests from before the BOUNCE_RULES stage existed: fall back to the old mtime record.
+        report_path = _report_path(settings, match_id)
+        last = json.loads(report_path.read_text()).get(LEGACY_MTIME_KEY) if report_path.exists() else None
+        return last == track_path(settings.data_dir, match_id, "ball").stat().st_mtime_ns
+    if rules.started_at is None:
+        return False
+    # No recorded ball stage (tracks imported or written directly): nothing can have replaced
+    # ball.parquet since the backup was taken.
+    if ball is None or ball.finished_at is None:
+        return True
+    return rules.started_at >= ball.finished_at
+
+
+def refine_match(settings: Settings, match_id: int) -> BounceReport:
+    """Refine ball.parquet of a match in place, keeping the model's version as ball_model.parquet.
+
+    Recorded in the manifest as the BOUNCE_RULES stage (refinement 2).
+    """
+    from app.contracts.manifest import StageName
+    from app.pipeline.stages import load_match_manifest, record_step
+
+    ball_path = track_path(settings.data_dir, match_id, "ball")
+    backup, report_path = _backup_path(settings, match_id), _report_path(settings, match_id)
+    if not _backup_is_current(settings, match_id):
+        shutil.copy2(ball_path, backup)
+
+    with record_step(settings, match_id, StageName.BOUNCE_RULES, output=REPORT_NAME):
+        model_ball = read_track(backup, "ball")
+        court = read_track(track_path(settings.data_dir, match_id, "court"), "court")
+        players = read_track(track_path(settings.data_dir, match_id, "players"), "players")
+        frames = read_track(track_path(settings.data_dir, match_id, "frames"), "frames")
+        video = load_match_manifest(settings, match_id).video
+        refined, report = refine_bounces(model_ball, court, players, frames["segment_id"].to_numpy(), video.fps,
+                                         video.height)
+        write_track(refined, ball_path, "ball")
+        report_path.write_text(json.dumps(asdict(report), indent=1))
     # [CHANGE gap-bounce+hits 2026-10-17] previous log line, kept for reference:
     # logger.info(
     #     "match %s: bounces %d -> %d (R1 outside -%d, R2 after hit -%d, R3 duplicate -%d, R4 added +%d), %d hits",
@@ -501,10 +533,20 @@ def refine_match(settings: Settings, match_id: int) -> BounceReport:
 
 
 def undo_match(settings: Settings, match_id: int) -> bool:
-    """Restore the model's original ball.parquet. Returns False if there is nothing to restore."""
+    """Restore the model's original ball.parquet. Returns False if there is nothing to restore.
+
+    The BOUNCE_RULES stage is removed from the manifest, so the next refine_match takes the
+    restored file as the model output and the orchestrator knows the rules must run again.
+    """
+    from app.contracts.manifest import StageName, save_manifest
+    from app.pipeline.stages import load_match_manifest
+
     backup = _backup_path(settings, match_id)
     if not backup.exists():
         return False
     shutil.copy2(backup, track_path(settings.data_dir, match_id, "ball"))
     _report_path(settings, match_id).unlink(missing_ok=True)
+    manifest = load_match_manifest(settings, match_id)
+    if manifest.stages.pop(StageName.BOUNCE_RULES, None) is not None:
+        save_manifest(manifest, manifest_path(settings.data_dir, match_id))
     return True

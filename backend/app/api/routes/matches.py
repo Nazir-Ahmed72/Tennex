@@ -232,6 +232,18 @@ def delete_match(match: OwnedMatch, user: CurrentUser, db: DbSession, settings: 
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+@router.post("/{match_id}/retry", response_model=MatchOut)
+def retry_match(match: OwnedMatch, db: DbSession, settings: AppSettings) -> Match:
+    """FR17.16: queue a failed match again. Finished stages are kept, so it resumes where it stopped."""
+    if match.status != MatchStatus.FAILED.value or active_job(db, match.id) is not None:
+        raise api_error(status.HTTP_409_CONFLICT, "not_failed", "Only a failed match can be processed again")
+    queue_job(db, match)
+    db.commit()
+    start_worker_if_idle(settings, db)
+    db.refresh(match)
+    return match
+
+
 @router.get("/{match_id}/events", response_model=list[Event])
 def list_events(match: OwnedMatch, db: DbSession) -> list[Event]:
     """Accepted events in time order. An event replaced by a manual correction (FE-6) is left

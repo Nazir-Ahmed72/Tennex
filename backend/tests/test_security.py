@@ -78,9 +78,11 @@ def test_jwt_settings_defaults_and_validation(tmp_path: Path):
 def test_api_never_imports_model_libraries():
     """Refinement 1: the web process must not load torch, ultralytics or catboost."""
     code = (
-        "import sys, app.main, app.api.deps, app.accounts\n"
-        "heavy = [m for m in ('torch', 'ultralytics', 'catboost', 'scenedetect') if m in sys.modules]\n"
-        "print(','.join(heavy))"
+        "import sys, app.main, app.api.deps, app.accounts, app.importer\n"
+        "app.main.create_app  # noqa\n"
+        "forbidden = ('torch', 'ultralytics', 'catboost', 'scenedetect', 'app.worker', 'app.pipeline.orchestrator',\n"
+        "             'app.pipeline.vision', 'app.pipeline.ball', 'app.pipeline.players', 'app.pipeline.court')\n"
+        "print(','.join(m for m in forbidden if m in sys.modules))"
     )
     out = subprocess.run([sys.executable, "-c", code], cwd=BACKEND_DIR, capture_output=True, text=True, check=True)
     assert out.stdout.strip() == ""

@@ -18,15 +18,16 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.routes import admin, auth, health, matches
+from app.api.routes import admin, auth, health, matches, ws
 from app.config import Settings, get_settings
 from app.db.migrate import upgrade_to_head
-from app.db.session import init_db
+from app.db.session import get_session_factory, init_db
+from app.jobs import start_worker_if_idle
 from app.logging_config import setup_logging
 from app.security import check_jwt_secret
 
 API_TITLE = "Tennex API"
-API_VERSION = "0.2.0"
+API_VERSION = "0.4.0"
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +42,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         # Bring the schema up to date before serving, so the API never runs on an old database.
         upgrade_to_head(settings.database_url)
+        # Resume the queue: a job left running by a worker that died is failed, and the oldest
+        # queued job starts if nothing is running (e.g. after the PC was restarted).
+        with get_session_factory()() as db:
+            start_worker_if_idle(settings, db)
         logger.info("Tennex API ready")
         yield
 
@@ -54,6 +59,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_headers=["Authorization", "Content-Type", "Range"],
         expose_headers=["Content-Range", "Accept-Ranges", "Content-Length"],
     )
-    for module in (health, auth, admin, matches):
+    for module in (health, auth, admin, matches, ws):
         app.include_router(module.router)
     return app
