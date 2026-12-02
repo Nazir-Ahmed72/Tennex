@@ -93,7 +93,7 @@ stores its version in the Parquet metadata. Version 1 files still load: `read_tr
 | is_cut | bool | no | first frame after a cut |
 | is_play | bool | no | the frame's camera shot shows play (not a replay, close-up or crowd shot); true until the `play` step has classified it |
 
-A camera shot is play when it lasts at least 3 s, a detected (not held) valid court is found in
+A camera shot is play when it lasts at least 1 s, a detected (not held) valid court is found in
 at least 80% of its frames and both players in at least 70% (`backend/app/pipeline/play.py`).
 The event engine ignores hits and bounces in frames where `is_play` is false (TS-10).
 

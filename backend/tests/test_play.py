@@ -141,8 +141,9 @@ def test_shot_with_court_and_both_players_is_play():
         (32, 28, 40, True),  # exactly 80% court and 70% players
         (31, 40, 40, False),  # court in 77.5%: a replay or close-up
         (40, 27, 40, False),  # both players in 67.5%: one player off screen (close-up)
-        (29, 29, 29, False),  # 2.9 s: shorter than PLAY_MIN_DURATION_S
-        (30, 30, 30, True),  # 3.0 s exactly
+        (9, 9, 9, False),  # 0.9 s: shorter than PLAY_MIN_DURATION_S
+        (10, 10, 10, True),  # 1.0 s exactly
+        (26, 26, 26, True),  # 2.6 s of real play (the US Open match point the old 3 s rule dropped)
     ],
 )
 def test_thresholds(court_ok, both_players, length, expected):

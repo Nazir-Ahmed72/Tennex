@@ -9,7 +9,11 @@ cuts) as play or not, from two things the earlier stages already know:
     the shot's frames. Held rows are left out: they cover gaps, they are not evidence of a court.
   - both players are on court: a row for player 1 and player 2 in at least PLAY_MIN_PLAYERS_RATIO
     of the shot's frames.
-  - the shot lasts at least PLAY_MIN_DURATION_S (very short shots are cut-aways or transitions).
+  - the shot lasts at least PLAY_MIN_DURATION_S (guards against one-frame flashes and transitions).
+    It was 3 s (the brief's value) until 2026-12-02: on the US Open final video that rule wrongly
+    dropped the match point, a 2.6 s main-camera shot with court and both players in 100% of its
+    frames, while the court and player checks alone separated all 49 shots correctly
+    (play 96-100%, non-play 0%).
 
 The result is written into frames.parquet's is_play column and recorded as the PLAY stage of the
 manifest. The event engine ignores hits and bounces in frames where is_play is False.
@@ -31,7 +35,7 @@ logger = logging.getLogger(__name__)
 
 PLAY_MIN_COURT_RATIO = 0.80  # share of a shot's frames with a detected, valid court
 PLAY_MIN_PLAYERS_RATIO = 0.70  # share of a shot's frames with both players found
-PLAY_MIN_DURATION_S = 3.0  # shorter shots are never play
+PLAY_MIN_DURATION_S = 1.0  # shorter shots are never play (was 3.0, see the module docstring)
 
 
 @dataclass(frozen=True)
