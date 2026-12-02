@@ -4,13 +4,13 @@ Single place that records what is built, what remains and what was decided. Read
 session and update it after every step (date, what changed, test result). Requirements live in
 docs/Tennex_SRS.pdf and docs/Tennex_Scope.pdf; module numbers follow the scope (1-11).
 
-Last full code review: 2026-11-30. Unit tests: 400 passed, 1 skipped (matplotlib not installed).
+Last full code review: 2026-11-30. Unit tests: 423 passed, 1 skipped (matplotlib not installed).
 
 ## How the pipeline runs today
 
 Through the web app: an upload queues a job and the API starts scripts/worker.py in .venv-vision,
-which runs app/pipeline/orchestrator.run_match (frames -> ball -> court -> players -> bounce rules
--> events), writes progress to the jobs table and loads events and game states into the database.
+which runs app/pipeline/orchestrator.run_match (frames -> ball -> court -> players -> play ->
+bounce rules -> events), writes progress to the jobs table and loads events and game states into the database.
 One job at a time, oldest first; the WebSocket /ws/matches/{id} streams the status. Vision needs
 .venv-vision (numpy 1.26, opencv 4.11, torch, plus SQLAlchemy/psycopg for the worker) and the
 TennisProject clone in third_party/; the web backend uses .venv (numpy 2, opencv 5).
@@ -33,15 +33,15 @@ heavy runs go to Colab T4 (notebooks/).
 
 | Module | Status | Notes |
 |---|---|---|
-| 1 Ingestion | Mostly done | Local file copy, exact frame count, PySceneDetect cuts -> frames.parquet. Missing: upload/yt-dlp intake in code, input validation, DB link. |
+| 1 Ingestion | Mostly done | Local file copy, exact frame count, PySceneDetect cuts -> frames.parquet; play / non-play per camera shot (Phase 5, play.py). Missing: yt-dlp intake. |
 | 2 Ball + bounce | Done | TrackNet + CatBoost (TennisProject weights), jump filter, gap interpolation, velocity, bounce_rules.py (hits, R1-R5, undo). Detection rate 62-84%; accuracy vs labels not measured. |
-| 3 Court | Done | 14 keypoints, pixel->metre homography, reprojection validity, net line. Detected on every 10th frame + each shot start, nearest detection reused in between (speed fix 2). Missing: FR17.10 hold last homography 2 s. |
+| 3 Court | Done | 14 keypoints, pixel->metre homography, reprojection validity, net line. Detected on every 10th frame + each shot start, nearest detection reused in between (speed fix 2). FR17.10: last valid homography held up to 2 s within a shot (held column). |
 | 4 Players | Done | YOLOv8s + ByteTrack, one player per half. player_id is fixed by half (TODO), not swapped at change of ends. |
 | 5 Scoring FSM | Done | Full ITF rules, tiebreaks, serve rotation, change of ends, replay with manual corrections. |
-| 6 Event engine | Implemented, low recall | Ace, fault, double fault, net fault, winner, unforced error, gatekeeper, in/out with uncertainty and close_call flag. Missing: LET/net contact, in_out_call emission, replay/non-play filter. Match 6 (90 s): 1 event. |
+| 6 Event engine | Implemented, low recall | Ace, fault, double fault, net fault, winner, unforced error, gatekeeper, in/out with uncertainty and close_call flag. Ignores hits and bounces outside play (TS-10, Phase 5). Missing: LET/net contact, in_out_call emission. Match 6 (90 s): 1 event. |
 | 7 Commentary | Not started (deferred) | Only config keys (Anthropic and Groq). |
 | 8 TTS | Not started (deferred) | Only config keys (Coqui, ElevenLabs). |
-| 9 Web app | In progress | Phase 1 done: DB schema (migration 0002). Phase 2 done: FastAPI app factory, JWT auth (sign-up, sign-in with lockout, me, refresh), admin approvals, role and ownership checks, create_admin CLI. Phase 3 done: upload (streamed, MP4 <= 4 GB, OpenCV check, job queued), own/admin/public lists, delete, events, game states, video and overlay with Range. Phase 4 done: orchestrator run_match, worker + FIFO launcher with dead-worker detection, retry, Colab import, WebSocket status. Phase 4b done: PROCESSING_MODE local/colab, automatic Colab processing through Google Drive (docs/processing.md). Next: play/non-play (Phase 5). No frontend yet. |
+| 9 Web app | In progress | Phase 1 done: DB schema (migration 0002). Phase 2 done: FastAPI app factory, JWT auth (sign-up, sign-in with lockout, me, refresh), admin approvals, role and ownership checks, create_admin CLI. Phase 3 done: upload (streamed, MP4 <= 4 GB, OpenCV check, job queued), own/admin/public lists, delete, events, game states, video and overlay with Range. Phase 4 done: orchestrator run_match, worker + FIFO launcher with dead-worker detection, retry, Colab import, WebSocket status. Phase 4b done: PROCESSING_MODE local/colab, automatic Colab processing through Google Drive (docs/processing.md). Phase 5 done: play / non-play. Next: player identity (Phase 6). No frontend yet. |
 | 10 PDF report | Not started | |
 | 11 Highlights | Not started | Includes auto-zoom close-call replay. |
 | Evaluation TS-1..14 | Not started | No labels, no evaluate script. |
@@ -187,7 +187,7 @@ players 3), was 61. Ball is still ~60% of it.
 2. One orchestrator run_match(match_id); manifest stages extended with BOUNCE_RULES, EVENTS
    (later COMMENTARY, REPORT, HIGHLIGHTS).
 3. Play/non-play: hold last valid homography up to 2 s (FR17.10) and add is_play to frames.parquet
-   (track schema v2); event engine ignores non-play frames (TS-10).
+   (track schema v2); event engine ignores non-play frames (TS-10). Done 2026-12-02 (Phase 5).
 4. Player identity from the FSM: court_half is the fact in players.parquet; add near_player to
    GameState; per-player views join on game states (FR17.13).
 5. DB schema above; JWT auth (PyJWT + bcrypt), require_role dependency, ownership check on every
@@ -304,3 +304,20 @@ Constraint: pretrained models only, no fine-tuning.
   of a rally with no outcome judged) and one out bounce gained (11022, outcome not judged), so no
   event changed. No labels yet to say which version is more correct; revisit with the TS
   evaluation. BALL_HALF_PRECISION = False brings back full precision.
+- 2026-12-02: Phase 5 (refinement 3; FR17.10, TS-10). Track schema v2: frames.is_play, court.held;
+  read_track upgrades v1 files (is_play = True, held = False) so matches 1-3 and older Colab
+  folders still load; ingestion writes is_play = True until classified. court.hold_court (court
+  stage finalize; COURT_HOLD_S = 2.0): copies the last detected valid row of the same shot,
+  valid = held = True, never across a cut, never chained past 2 s. app/pipeline/play.py: a shot is
+  play when >= 3 s, detected (not held) court in >= 80% and both players in >= 70% of its frames
+  (PLAY_MIN_* constants); mark_play rewrites frames.parquet as the new PLAY manifest stage
+  (manifest v3), between players and bounce rules; UPSTREAM: play <- court, players; events <-
+  play. Event engine: play_only drops hits and bounces outside play before building points.
+  run_vision (CLI) runs the play step too. Contract JSON regenerated, contracts/README updated.
+  On a scratch copy of match 3 (US Open, 49 shots): play shots have court 100% and players 96-100%,
+  non-play shots 0% / 0%, so 19 shots are play; no court row needed holding (court gaps are only
+  in non-play shots). Removed 1 hit and 2 bounces in shot 44 (a real 2.6 s piece of play, below
+  the 3 s minimum; point 23, outcome not judged): 23 -> 22 points, same 13 events and score. The
+  single-hit points (2, 4, 13, 22) are inside play shots, so Phase 5 does not remove them.
+  Tests: 423 passed, 1 skipped (18 new in test_play.py; one new orchestrator test; frames/court
+  fixtures and the manifest version updated).

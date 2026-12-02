@@ -20,6 +20,9 @@ serve side, and which player is on which half.
    the ball seen in >= 40% and both players in >= 50% of the last 20 frames.
    Rejected candidates are logged with the measured values (FE-11).
 
+0. Play only (TS-10, Phase 5): hits and bounces in frames that are not play (replays, close-ups,
+   crowd shots; frames.parquet is_play, see play.py) are dropped before anything else.
+
 A shot whose bounce was not seen (e.g. hidden behind the player) but that was
 returned from the baseline is recorded in `details` as an inferred bounce; it does
 not change the score. LET (ball clipping the net on a serve) needs net-contact
@@ -119,8 +122,12 @@ class Tracks:
     segment_ids: np.ndarray
     fps: float
     frame_height: int
+    # frames.parquet is_play per frame (Phase 5); None = not classified, every frame is play.
+    is_play: np.ndarray | None = None
 
     def __post_init__(self) -> None:
+        if self.is_play is None:
+            self.is_play = np.ones(len(self.segment_ids), dtype=bool)
         self.ball_by = self.ball.set_index("frame_idx")
         self.court_by = self.court.set_index("frame_idx")
         self.players_by_half = {h: g.set_index("frame_idx") for h, g in self.players.groupby("court_half")}
@@ -136,12 +143,25 @@ class Tracks:
         g = self.players_by_half.get(half)
         return None if g is None or frame not in g.index else g.loc[frame]
 
+    def in_play(self, frame: int) -> bool:
+        return bool(self.is_play[frame])
+
     def segment_end(self, frame: int) -> int:
         frames = np.flatnonzero(self.segment_ids == self.segment_ids[frame])
         return int(frames.max())
 
 
 # ---------------------------------------------------------------- building points
+
+
+def play_only(hits: list[Hit], bounces: list[Bounce], tracks: Tracks) -> tuple[list[Hit], list[Bounce]]:
+    """TS-10: drop hits and bounces in non-play frames, so replays and cut-aways never form points."""
+    kept_hits = [h for h in hits if tracks.in_play(h.frame_idx)]
+    kept_bounces = [b for b in bounces if tracks.in_play(b.frame_idx)]
+    dropped = (len(hits) - len(kept_hits), len(bounces) - len(kept_bounces))
+    if any(dropped):
+        logger.info("ignored outside play: %d hits, %d bounces", *dropped)
+    return kept_hits, kept_bounces
 
 
 def build_bounces(tracks: Tracks) -> list[Bounce]:
@@ -485,13 +505,15 @@ def load_tracks(settings: Settings, match_id: int) -> Tracks:
 
     d, m = settings.data_dir, match_id
     video = load_match_manifest(settings, m).video
+    frames = read_track(track_path(d, m, "frames"), "frames")
     return Tracks(
         ball=read_track(track_path(d, m, "ball"), "ball"),
         court=read_track(track_path(d, m, "court"), "court"),
         players=read_track(track_path(d, m, "players"), "players"),
-        segment_ids=read_track(track_path(d, m, "frames"), "frames")["segment_id"].to_numpy(),
+        segment_ids=frames["segment_id"].to_numpy(),
         fps=video.fps,
         frame_height=video.height,
+        is_play=frames["is_play"].to_numpy(dtype=bool),
     )
 
 
@@ -522,7 +544,8 @@ def run_events(settings: Settings, match_id: int, keeper: ScoreKeeper | None = N
         tracks = load_tracks(settings, match_id)
         hits = load_hits(settings, match_id, tracks)
         engine = EventEngine(match_id, tracks, keeper or ScoreKeeper(match_id))
-        points = build_points(hits, build_bounces(tracks), tracks)
+        hits, bounces = play_only(hits, build_bounces(tracks), tracks)
+        points = build_points(hits, bounces, tracks)
         engine.points = points
         engine.process(points)
         folder = track_path(settings.data_dir, match_id, "ball").parent

@@ -2,7 +2,7 @@
 
     run_match(settings, match_id, on_progress)
 
-runs ingestion -> ball -> court -> players -> bounce rules -> events in that order. Every stage
+runs ingestion -> ball -> court -> players -> play -> bounce rules -> events in that order. Every stage
 is recorded in the manifest, so running again skips what is finished and continues an
 interrupted stage. The worker (scripts/worker.py) and the CLI use this; the web API never
 imports it (it pulls in the model stack, which lives only in .venv-vision).
@@ -23,12 +23,14 @@ from app.storage import manifest_path
 
 logger = logging.getLogger(__name__)
 
-# Fixed order: players needs court; bounce rules need ball, court and players; events need all.
+# Fixed order: players needs court; play needs court and players; bounce rules need ball, court
+# and players; events need all.
 STAGE_ORDER = (
     StageName.FRAMES,
     StageName.BALL,
     StageName.COURT,
     StageName.PLAYERS,
+    StageName.PLAY,
     StageName.BOUNCE_RULES,
     StageName.EVENTS,
 )
@@ -38,14 +40,16 @@ STAGE_WEIGHTS = {
     StageName.FRAMES: 0.05,
     StageName.BALL: 0.45,
     StageName.COURT: 0.20,
-    StageName.PLAYERS: 0.24,
+    StageName.PLAYERS: 0.23,
+    StageName.PLAY: 0.01,
     StageName.BOUNCE_RULES: 0.02,
     StageName.EVENTS: 0.04,
 }
 # The single-step stages re-run when a stage they read finished after them.
 UPSTREAM = {
+    StageName.PLAY: (StageName.COURT, StageName.PLAYERS),
     StageName.BOUNCE_RULES: (StageName.BALL, StageName.COURT, StageName.PLAYERS),
-    StageName.EVENTS: (StageName.BALL, StageName.COURT, StageName.PLAYERS, StageName.BOUNCE_RULES),
+    StageName.EVENTS: (StageName.BALL, StageName.COURT, StageName.PLAYERS, StageName.PLAY, StageName.BOUNCE_RULES),
 }
 
 # (stage now running, overall progress 0..1)
@@ -76,6 +80,12 @@ def _run_frames(settings: Settings, match_id: int, video: Path | None, force: bo
     if video is None:
         raise FileNotFoundError(f"match {match_id} has not been ingested and no video was given")
     ingest_video(settings, match_id, video, force=force)
+
+
+def _run_play(settings: Settings, match_id: int) -> None:
+    from app.pipeline.play import mark_play
+
+    mark_play(settings, match_id)
 
 
 def _run_bounce_rules(settings: Settings, match_id: int) -> None:
@@ -132,6 +142,8 @@ def run_match(
                 runner = {StageName.BALL: run_ball, StageName.COURT: run_court, StageName.PLAYERS: run_players}[stage]
                 runner(settings, match_id, device, chunk_size, force,
                        lambda s, p: report(s, overall_progress(s, p)))
+            elif stage == StageName.PLAY:
+                _run_play(settings, match_id)
             elif stage == StageName.BOUNCE_RULES:
                 _run_bounce_rules(settings, match_id)
             else:

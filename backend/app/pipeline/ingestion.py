@@ -54,6 +54,8 @@ def build_frames_track(frame_count: int, fps: float, cuts: Sequence[int]) -> pd.
             "t_ms": frame_times_ms(frame_idx, fps),
             "segment_id": np.cumsum(is_cut).astype(np.int32),
             "is_cut": is_cut,
+            # Not classified yet: everything counts as play until the PLAY step (play.py) runs.
+            "is_play": np.ones(frame_count, dtype=bool),
         }
     )
 

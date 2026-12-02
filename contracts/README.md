@@ -81,12 +81,21 @@ Always write and read these files with `write_track()` / `read_track()` from
 
 All files start with `frame_idx` (int32) and `t_ms` (int64).
 
+**Track version 2** (Phase 5, 2026-12-02) added `frames.is_play` and `court.held`. Each file
+stores its version in the Parquet metadata. Version 1 files still load: `read_track()` adds
+`is_play = true` (not classified, so every frame counts as play, as before) and `held = false`.
+
 ### frames.parquet (Module 1), one row per frame
 
 | column | type | null | meaning |
 |---|---|---|---|
 | segment_id | int32 | no | +1 after every camera cut |
 | is_cut | bool | no | first frame after a cut |
+| is_play | bool | no | the frame's camera shot shows play (not a replay, close-up or crowd shot); true until the `play` step has classified it |
+
+A camera shot is play when it lasts at least 3 s, a detected (not held) valid court is found in
+at least 80% of its frames and both players in at least 70% (`backend/app/pipeline/play.py`).
+The event engine ignores hits and bounces in frames where `is_play` is false (TS-10).
 
 ### ball.parquet (Module 2), one row per frame
 
@@ -105,6 +114,7 @@ All files start with `frame_idx` (int32) and `t_ms` (int64).
 | column | type | null | meaning |
 |---|---|---|---|
 | valid | bool | no | keypoints and homography usable |
+| held | bool | no | no usable court in this frame; the row copies the last valid one of the same camera shot, at most 2 s earlier (FR17.10) |
 | kp00_x … kp13_y | float32 | yes | the 14 keypoints, pixels |
 | h00 … h22 | float64 | yes | homography H, row-major, pixel → court metres |
 | reproj_error_px | float32 | yes | mean keypoint reprojection error |
@@ -159,15 +169,16 @@ Events must follow these rules (the model enforces them):
 `status`, `progress`, `event`, `score`, `commentary` or `error`.
 `backend/app/contracts/messages.py` lists the payload for each type.
 
-**RunManifest (schema_version 2):**
+**RunManifest (schema_version 3):**
 
 - Records the video info and, for each stage, its status, model, device, chunk size and completed chunks.
 - Stages, in processing order: `frames`, `ball`, `court`, `players` (chunked, one Parquet track each),
-  then `bounce_rules` and `events` (one step each; `total_chunks` is 0 and `output` names the file
-  they wrote: `bounce_report.json`, `events.jsonl`). Version 2 added these last two stages.
+  then `play`, `bounce_rules` and `events` (one step each; `total_chunks` is 0 and `output` names
+  the file they wrote: `frames.parquet`, `bounce_report.json`, `events.jsonl`). Version 2 added
+  `bounce_rules` and `events`; version 3 added `play`.
 - A one-step stage is redone when a stage it reads finished after it started (for example the
   ball stage was re-run): see `stage_is_fresh` in `backend/app/pipeline/stages.py`.
-- Version 1 manifests still load and are saved as version 2.
+- Older manifests still load and are saved as version 3.
 - It is written atomically.
 - A restarted run continues from `next_chunk()`.
 

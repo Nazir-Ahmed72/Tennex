@@ -27,7 +27,8 @@ def _time(n: int) -> dict:
 
 def make_frames(n=5) -> pd.DataFrame:
     return pd.DataFrame(
-        {**_time(n), "segment_id": [0, 0, 1, 1, 1][:n], "is_cut": [False, False, True, False, False][:n]}
+        {**_time(n), "segment_id": [0, 0, 1, 1, 1][:n], "is_cut": [False, False, True, False, False][:n],
+         "is_play": [True, True, False, False, False][:n]}
     )
 
 
@@ -51,7 +52,7 @@ def make_ball(n=5) -> pd.DataFrame:
 
 
 def make_court(n=3) -> pd.DataFrame:
-    data = {**_time(n), "valid": [True] * n}
+    data = {**_time(n), "valid": [True] * n, "held": [False] * n}
     for i in range(NUM_KEYPOINTS):
         data[f"kp{i:02d}_x"] = float(i)
         data[f"kp{i:02d}_y"] = float(i * 2)
@@ -115,8 +116,8 @@ def test_empty_track_is_valid(track: str):
 
 
 def test_column_order_is_normalised():
-    df = make_frames()[["is_cut", "segment_id", "t_ms", "frame_idx"]]
-    assert list(validate_track(df, "frames").columns) == ["frame_idx", "t_ms", "segment_id", "is_cut"]
+    df = make_frames()[["is_play", "is_cut", "segment_id", "t_ms", "frame_idx"]]
+    assert list(validate_track(df, "frames").columns) == ["frame_idx", "t_ms", "segment_id", "is_cut", "is_play"]
 
 
 @pytest.mark.parametrize(

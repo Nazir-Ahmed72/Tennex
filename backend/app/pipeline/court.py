@@ -36,6 +36,9 @@ MAX_REPROJ_ERROR_PX_720P = 15.0
 # Detect the court on every COURT_STRIDE-th frame and reuse the nearest detection in between
 # (speed fix 2). 10 was chosen by measuring the change in bounce positions on a full match video.
 COURT_STRIDE = 10
+# FR17.10: a frame without a usable court takes the last valid one of the same camera shot, if that
+# is at most this long ago (e.g. a player or the umpire briefly covers the lines).
+COURT_HOLD_S = 2.0
 UNREFINED_KEYPOINTS = (8, 9, 12)  # TennisProject skips line refinement for these
 
 _KEYPOINTS_M_XY = np.array([(x, y) for _, x, y in KEYPOINTS_M], dtype=np.float64)
@@ -162,7 +165,7 @@ def nearest_keyframes(segment_ids: np.ndarray, start: int, end: int, key: np.nda
 
 
 def empty_court_values() -> dict:
-    row: dict = {"valid": False}
+    row: dict = {"valid": False, "held": False}
     for i in range(NUM_KEYPOINTS):
         row[f"kp{i:02d}_x"] = np.nan
         row[f"kp{i:02d}_y"] = np.nan
@@ -201,6 +204,36 @@ def court_row(
     row["net_x1"], row["net_y1"], row["net_x2"], row["net_y2"] = net.ravel()
     row["valid"] = bool(np.isfinite(reproj) and reproj <= MAX_REPROJ_ERROR_PX_720P * frame_height / 720.0)
     return row
+
+
+def hold_court(df: pd.DataFrame, segment_ids: np.ndarray, fps: float, max_hold_s: float = COURT_HOLD_S) -> pd.DataFrame:
+    """Fill rows without a usable court from the last valid row of the same shot (FR17.10, Phase 5).
+
+    Runs once on the merged court track (the court stage's finalize step). A filled row copies the
+    keypoints, homography and net line of the source row and gets valid = True, held = True. Only
+    detected rows are sources, so a court is never held for longer than `max_hold_s` in total, and
+    never across a camera cut (a new shot can show a different view).
+    """
+    out = df.copy()
+    valid = out["valid"].to_numpy(dtype=bool) & ~out["held"].to_numpy(dtype=bool)
+    frames = out["frame_idx"].to_numpy()
+    seg = segment_ids[frames]
+    max_frames = max_hold_s * fps
+    value_cols = [c for c in out.columns if c not in ("frame_idx", "t_ms", "valid", "held")]
+    src = np.full(len(out), -1)
+    last = -1
+    for i in range(len(out)):
+        if i > 0 and seg[i] != seg[i - 1]:
+            last = -1
+        if valid[i]:
+            last = i
+        elif last >= 0 and frames[i] - frames[last] <= max_frames:
+            src[i] = last
+    rows = np.flatnonzero(src >= 0)
+    if len(rows):
+        out.loc[out.index[rows], value_cols] = out.iloc[src[rows]][value_cols].to_numpy()
+        out.loc[out.index[rows], ["valid", "held"]] = True
+    return out
 
 
 def homography_from_row(row: pd.Series) -> np.ndarray | None:

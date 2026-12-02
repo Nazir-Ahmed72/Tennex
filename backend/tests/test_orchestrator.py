@@ -70,6 +70,7 @@ def fakes(tmp_settings, monkeypatch):
     monkeypatch.setattr(vision, "run_ball", f.chunked(StageName.BALL))
     monkeypatch.setattr(vision, "run_court", f.chunked(StageName.COURT))
     monkeypatch.setattr(vision, "run_players", f.chunked(StageName.PLAYERS))
+    monkeypatch.setattr(orchestrator, "_run_play", f.step(StageName.PLAY, "frames.parquet"))
     monkeypatch.setattr(orchestrator, "_run_bounce_rules", f.step(StageName.BOUNCE_RULES, "bounce_report.json"))
     monkeypatch.setattr(orchestrator, "_run_events", f.step(StageName.EVENTS, "events.jsonl"))
     monkeypatch.setattr("app.pipeline.device.get_device", lambda _wanted: "cpu")
@@ -81,7 +82,7 @@ def test_runs_every_stage_in_order_and_records_them(tmp_settings, fakes):
     assert fakes.calls == list(STAGE_ORDER)
     assert all(manifest.stages[s].status == StageStatus.DONE for s in STAGE_ORDER)
     assert manifest.stages[StageName.EVENTS].output == "events.jsonl"
-    assert manifest.schema_version == MANIFEST_SCHEMA_VERSION == 2
+    assert manifest.schema_version == MANIFEST_SCHEMA_VERSION == 3
 
 
 def test_second_run_skips_finished_stages(tmp_settings, fakes):
@@ -106,7 +107,18 @@ def test_rerun_ball_makes_bounce_rules_and_events_stale(tmp_settings, fakes):
     save_manifest(manifest, m_path)
     fakes.calls.clear()
     run_match(tmp_settings, MATCH)
-    assert fakes.calls == [StageName.BOUNCE_RULES, StageName.EVENTS]
+    assert fakes.calls == [StageName.BOUNCE_RULES, StageName.EVENTS]  # play reads court + players, not ball
+
+
+def test_rerun_players_makes_play_and_events_stale(tmp_settings, fakes):
+    run_match(tmp_settings, MATCH)
+    m_path = manifest_path(tmp_settings.data_dir, MATCH)
+    manifest = load_manifest(m_path)
+    manifest.stages[StageName.PLAYERS].finished_at = utcnow() + timedelta(seconds=5)
+    save_manifest(manifest, m_path)
+    fakes.calls.clear()
+    run_match(tmp_settings, MATCH)
+    assert fakes.calls == [StageName.PLAY, StageName.BOUNCE_RULES, StageName.EVENTS]
 
 
 def test_progress_is_monotonic_and_ends_at_one(tmp_settings, fakes):
@@ -129,7 +141,8 @@ def test_failure_names_the_stage_and_resume_continues(tmp_settings, fakes):
     assert info.value.stage == StageName.COURT and "court broke" in str(info.value)
     fakes.fail_at, fakes.calls = None, []
     run_match(tmp_settings, MATCH)
-    assert fakes.calls == [StageName.COURT, StageName.PLAYERS, StageName.BOUNCE_RULES, StageName.EVENTS]
+    assert fakes.calls == [StageName.COURT, StageName.PLAYERS, StageName.PLAY, StageName.BOUNCE_RULES,
+                           StageName.EVENTS]
 
 
 def test_not_ingested_without_video_fails_at_frames(tmp_settings):
@@ -170,11 +183,11 @@ def test_fresh_needs_every_upstream_stage_finished_before(tmp_settings):
     assert stage_is_fresh(tmp_settings, MATCH, StageName.BOUNCE_RULES, [])
 
 
-def test_v1_manifest_loads_and_is_saved_as_v2(tmp_settings):
+def test_v1_manifest_loads_and_is_saved_as_current_version(tmp_settings):
     _manifest(tmp_settings)
     path = manifest_path(tmp_settings.data_dir, MATCH)
-    path.write_text(path.read_text().replace('"schema_version": 2', '"schema_version": 1'))
+    path.write_text(path.read_text().replace('"schema_version": 3', '"schema_version": 1'))
     old = load_manifest(path)
     assert old.schema_version == 1
     save_manifest(old, path)
-    assert load_manifest(path).schema_version == 2
+    assert load_manifest(path).schema_version == MANIFEST_SCHEMA_VERSION

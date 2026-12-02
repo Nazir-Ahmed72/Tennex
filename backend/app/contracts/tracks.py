@@ -1,7 +1,7 @@
 """Per-frame track files (Parquet).
 
 Four files per match in data/tracks/<match_id>/:
-  frames.parquet   - Module 1: one row per frame (timestamps, camera cuts)
+  frames.parquet   - Module 1: one row per frame (timestamps, camera cuts, play / non-play)
   ball.parquet     - Module 2: one row per frame
   court.parquet    - Module 3: one row per frame
   players.parquet  - Module 4: one row per frame AND player (up to 2 rows per frame)
@@ -10,6 +10,12 @@ Columns, types and rules are defined only here. write_track()/read_track()
 validate every file, so a module can never write or read a malformed track.
 A missing value (ball not visible, no homography, ...) is stored as null and
 appears as NaN in pandas.
+
+Versions (stored in each file's metadata):
+  1  first version.
+  2  (Phase 5, 2026-12-02) frames.is_play and court.held. Version 1 files still load: read_track
+     adds is_play = True (not classified: everything counts as play, the old behaviour) and
+     held = False (version 1 never held a homography).
 """
 
 from __future__ import annotations
@@ -23,7 +29,7 @@ import pyarrow.parquet as pq
 from app.contracts import ContractError
 from app.contracts.court import NUM_KEYPOINTS
 
-TRACKS_SCHEMA_VERSION = 1
+TRACKS_SCHEMA_VERSION = 2
 
 
 def _f(name: str, typ: pa.DataType, nullable: bool = False) -> pa.Field:
@@ -39,6 +45,9 @@ FRAMES_SCHEMA = pa.schema(
         _f("segment_id", pa.int32()),
         # True on the first frame after a cut.
         _f("is_cut", pa.bool_()),
+        # True when the frame's camera shot shows play (FR17.10, TS-10; app/pipeline/play.py).
+        # Replays, close-ups and crowd shots are False. True until the PLAY step has classified it.
+        _f("is_play", pa.bool_()),
     ]
 )
 
@@ -66,7 +75,12 @@ _HOMOGRAPHY_FIELDS = [_f(f"h{r}{c}", pa.float64(), True) for r in range(3) for c
 
 COURT_SCHEMA = pa.schema(
     _TIME
-    + [_f("valid", pa.bool_())]  # True when keypoints and homography are usable
+    + [
+        _f("valid", pa.bool_()),  # True when keypoints and homography are usable
+        # True when this frame had no usable court and the row is a copy of the last valid one of
+        # the same camera shot, at most COURT_HOLD_S earlier (FR17.10; court.hold_court).
+        _f("held", pa.bool_()),
+    ]
     + _KEYPOINT_FIELDS
     + _HOMOGRAPHY_FIELDS
     + [
@@ -191,11 +205,31 @@ def write_track(df: pd.DataFrame, path: Path, track: str) -> Path:
     return path
 
 
+# Columns added in version 2, with the value they take in a version 1 file.
+_ADDED_IN_V2 = {"frames": {"is_play": True}, "court": {"held": False}}
+
+
+def file_schema_version(table: pa.Table) -> int:
+    """The track version a file was written with (files without the metadata are version 1)."""
+    meta = table.schema.metadata or {}
+    return int(meta.get(b"schema_version", b"1"))
+
+
+def _upgrade(df: pd.DataFrame, track: str, version: int) -> pd.DataFrame:
+    """Bring an older file's rows to the current columns, with values that keep the old behaviour."""
+    if version < 2:
+        for column, value in _ADDED_IN_V2.get(track, {}).items():
+            if column not in df.columns:
+                df[column] = value
+    return df
+
+
 def read_track(path: Path, track: str) -> pd.DataFrame:
-    """Read a track file and check it against the contract."""
+    """Read a track file (any version) and check it against the current contract."""
     if not path.exists():
         raise FileNotFoundError(f"Track file not found: {path}")
-    return validate_track(pq.read_table(path).to_pandas(), track)
+    table = pq.read_table(path)
+    return validate_track(_upgrade(table.to_pandas(), track, file_schema_version(table)), track)
 
 
 def describe_tracks() -> dict:

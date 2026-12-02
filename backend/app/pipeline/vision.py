@@ -59,7 +59,7 @@ def run_ball(settings: Settings, match_id: int, device: str, chunk_size: int, fo
 
 def run_court(settings: Settings, match_id: int, device: str, chunk_size: int, force: bool,
               on_progress: OnProgress | None) -> Path:
-    from app.pipeline.court import COURT_MODEL, COURT_STRIDE, CourtDetector
+    from app.pipeline.court import COURT_MODEL, COURT_STRIDE, CourtDetector, hold_court
 
     manifest = load_match_manifest(settings, match_id)
     video = settings.data_dir / manifest.video.path
@@ -73,7 +73,8 @@ def run_court(settings: Settings, match_id: int, device: str, chunk_size: int, f
 
     with FrameReader(video) as reader:  # one open video for all chunks (speed fix 1)
         return run_chunked_stage(settings, match_id, StageName.COURT, process, model=COURT_MODEL, device=device,
-                                 chunk_size=chunk_size, force=force, on_progress=on_progress)
+                                 chunk_size=chunk_size, force=force, on_progress=on_progress,
+                                 finalize=lambda df: hold_court(df, segments, manifest.video.fps))  # FR17.10
 
 
 def run_players(settings: Settings, match_id: int, device: str, chunk_size: int, force: bool,
@@ -122,6 +123,12 @@ def run_vision(
     for stage in VISION_STAGES:  # fixed order: players depends on court
         if stage in wanted:
             _RUNNERS[stage](settings, match_id, device, chunk_size, force, on_progress)
+
+    # Phase 5: play / non-play from court and players (play.py), before the events read it.
+    if all(track_path(settings.data_dir, match_id, t).exists() for t in ("court", "players")):
+        from app.pipeline.play import mark_play
+
+        mark_play(settings, match_id)
 
     # [CHANGE bounce-rules 2026-10-16] START - added step; delete this block to go back to the previous version.
     # Cleans the model's bounces with racket-hit rules (see bounce_rules.py). The model's own ball track

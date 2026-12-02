@@ -23,7 +23,8 @@ from pydantic import Field, model_validator
 from app.contracts.common import NonNegativeInt, StrictModel, utcnow
 
 # v2 (2026-12-01) added the BOUNCE_RULES and EVENTS stages. v1 manifests (no such stages) still load.
-MANIFEST_SCHEMA_VERSION = 2
+# v3 (2026-12-02, Phase 5) added the PLAY stage. Older manifests (no PLAY stage) still load.
+MANIFEST_SCHEMA_VERSION = 3
 
 
 class StageName(str, enum.Enum):
@@ -33,6 +34,7 @@ class StageName(str, enum.Enum):
     PLAYERS = "players"
     # Stages without their own per-frame track (refinement 2). They are run in one step, not in
     # chunks; total_chunks stays 0 and `output` names the file they write.
+    PLAY = "play"  # Phase 5: is_play in frames.parquet, from court and players (app/pipeline/play.py)
     BOUNCE_RULES = "bounce_rules"  # rewrites ball.parquet's is_bounce; model output kept in ball_model.parquet
     EVENTS = "events"  # Modules 6 + 5: events.jsonl, gate_rejections.jsonl, game_states.jsonl
 
@@ -107,7 +109,7 @@ def chunk_frame_range(index: int, chunk_size: int, frame_count: int) -> tuple[in
 
 
 class RunManifest(StrictModel):
-    schema_version: Literal[1, 2] = MANIFEST_SCHEMA_VERSION  # saving always writes the current version
+    schema_version: Literal[1, 2, 3] = MANIFEST_SCHEMA_VERSION  # saving always writes the current version
     match_id: int = Field(gt=0)
     video: VideoInfo
     stages: dict[StageName, StageManifest] = Field(default_factory=dict)
