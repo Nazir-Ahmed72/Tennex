@@ -11,10 +11,13 @@ shows exactly what later modules will read:
 
 Usage (from the repository root):
     .venv\\Scripts\\python scripts\\render_tracks.py --match-id 1
-Output: data/media/<match_id>/tracks_overlay.mp4
+Output: data/media/<match_id>/tracks_overlay.mp4, converted to H.264 so browsers can play it
+(app/video_encode.py; refinement 6). --no-h264 keeps OpenCV's mp4v file as before. The web app
+starts this script itself (app/overlay.py) with --data-dir.
 """
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -37,6 +40,7 @@ from app.contracts.manifest import load_manifest  # noqa: E402
 from app.contracts.tracks import read_track  # noqa: E402
 from app.pipeline.video import iter_frames  # noqa: E402
 from app.storage import manifest_path, match_dir, track_path  # noqa: E402
+from app.video_encode import replace_when_free, to_browser_mp4  # noqa: E402
 
 GREEN, YELLOW, RED, BLUE = (0, 255, 0), (0, 255, 255), (0, 0, 255), (255, 0, 0)
 PLAYER_COLOURS = {1: (0, 140, 255), 2: (255, 255, 0)}
@@ -89,10 +93,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--match-id", type=int, required=True)
     parser.add_argument("--out", type=Path, help="output video (default data/media/<id>/tracks_overlay.mp4)")
+    parser.add_argument("--data-dir", type=Path, help="data folder (default DATA_DIR from .env)")
+    parser.add_argument("--no-h264", action="store_true", help="keep OpenCV's mp4v file (browsers cannot play it)")
     args = parser.parse_args()
 
     settings = get_settings()
-    data_dir, match_id = settings.data_dir, args.match_id
+    data_dir, match_id = (args.data_dir or settings.data_dir), args.match_id
     manifest = load_manifest(manifest_path(data_dir, match_id))
 
     def load(track):
@@ -107,8 +113,11 @@ def main() -> None:
 
     out = args.out or match_dir(data_dir, "media", match_id, create=True) / "tracks_overlay.mp4"
     out.parent.mkdir(parents=True, exist_ok=True)
+    # OpenCV writes mp4v to a side file; it becomes `out` only when complete (converted to H.264).
+    # The process id in its name keeps two renders of the same match from writing into one file.
+    raw = out.with_name(f"{out.stem}.mp4v-{os.getpid()}.mp4")
     v = manifest.video
-    writer = cv2.VideoWriter(str(out), cv2.VideoWriter_fourcc(*"mp4v"), v.fps, (v.width, v.height))
+    writer = cv2.VideoWriter(str(raw), cv2.VideoWriter_fourcc(*"mp4v"), v.fps, (v.width, v.height))
     court_map = draw_minimap_court()
     map_h = court_map.shape[0]
     map_scale = min(1.0, MAP_MAX_HEIGHT_FRAC * v.height / map_h)
@@ -181,6 +190,12 @@ def main() -> None:
         writer.write(frame)
 
     writer.release()
+    if args.no_h264:
+        replace_when_free(raw, out)
+    else:
+        print("converting to H.264 for the browser ...")
+        to_browser_mp4(raw, out)
+        raw.unlink(missing_ok=True)
     print(f"wrote {out}")
 
 

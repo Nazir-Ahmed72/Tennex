@@ -173,3 +173,16 @@ class GameStateOut(BaseModel):
 class HealthOut(BaseModel):
     status: Literal["ok", "degraded"]
     database: bool
+
+
+class MediaTokenOut(BaseModel):
+    """CI-6: a token for this match's video URLs (?token=...), because <video> cannot send headers."""
+    token: str
+    expires_in: int  # seconds
+
+
+class OverlayStatusOut(BaseModel):
+    """Where the browser-playable overlay video of a match is (app/overlay.py)."""
+    state: Literal["missing", "rendering", "ready", "failed"]
+    message: str | None
+    can_render: bool  # the match has the tracks a render needs

@@ -2,7 +2,8 @@
 SEC-1, SEC-10).
 
 Every endpoint that takes a match id gets the match through OwnedMatch (owner or admin, others
-get 404). Only /public needs no sign-in.
+get 404). Only /public needs no sign-in. The two video files also accept a media token in the URL
+(MediaMatch), because a browser <video> element cannot send the login header (CI-6).
 """
 
 from __future__ import annotations
@@ -18,9 +19,9 @@ from fastapi.responses import FileResponse
 from sqlalchemy import Select, or_, select
 from sqlalchemy.orm import Session
 
-from app.api.deps import AppSettings, CurrentUser, DbSession, OwnedMatch
+from app.api.deps import AppSettings, CurrentUser, DbSession, MediaMatch, OwnedMatch
 from app.api.errors import api_error
-from app.api.schemas import GameStateOut, MatchOut, PublicMatchOut
+from app.api.schemas import GameStateOut, MatchOut, MediaTokenOut, OverlayStatusOut, PublicMatchOut
 from app.config import Settings
 from app.contracts.events import Event
 from app.db.models import (
@@ -42,6 +43,8 @@ from app.db.records import row_to_event, row_to_state
 from app.exchange import request_cancel
 from app.jobs import active_job, fail_job, queue_job, start_worker_if_idle
 from app.media import InvalidVideo, inspect_video
+from app.overlay import OverlayState, can_render, overlay_status, start_render
+from app.security import MEDIA_TOKEN_MINUTES, create_media_token
 from app.storage import delete_match_files, match_dir, overlay_path, raw_video_path, set_aside_leftovers
 
 logger = logging.getLogger(__name__)
@@ -302,11 +305,41 @@ def _file_or_404(path: Path | None, data_dir: Path, what: str) -> FileResponse:
 
 
 @router.get("/{match_id}/video")
-def get_video(match: OwnedMatch, settings: AppSettings) -> FileResponse:
+def get_video(match: MediaMatch, settings: AppSettings) -> FileResponse:
     path = settings.data_dir / match.video_path if match.video_path else None
     return _file_or_404(path, settings.data_dir, "video")
 
 
 @router.get("/{match_id}/overlay")
-def get_overlay(match: OwnedMatch, settings: AppSettings) -> FileResponse:
+def get_overlay(match: MediaMatch, settings: AppSettings) -> FileResponse:
     return _file_or_404(overlay_path(settings.data_dir, match.id), settings.data_dir, "overlay")
+
+
+@router.post("/{match_id}/media_token", response_model=MediaTokenOut)
+def media_token(match: OwnedMatch, user: CurrentUser, settings: AppSettings) -> MediaTokenOut:
+    """CI-6: a token the page puts in the video URL; it opens only this match's video files."""
+    token = create_media_token(user.id, match.id, settings.jwt_secret)
+    return MediaTokenOut(token=token, expires_in=MEDIA_TOKEN_MINUTES * 60)
+
+
+@router.get("/{match_id}/overlay/status", response_model=OverlayStatusOut)
+def get_overlay_status(match: OwnedMatch, settings: AppSettings) -> OverlayStatusOut:
+    state, message = overlay_status(settings, match.id)
+    return OverlayStatusOut(state=state.value, message=message, can_render=can_render(settings, match.id))
+
+
+@router.post("/{match_id}/overlay", response_model=OverlayStatusOut, status_code=status.HTTP_202_ACCEPTED)
+def render_overlay(match: OwnedMatch, settings: AppSettings) -> OverlayStatusOut:
+    """Make the browser-playable overlay video of a completed match (refinement 6). It is drawn on
+    this PC in the background; poll /overlay/status. Asking again while it renders does nothing."""
+    if match.status != MatchStatus.COMPLETED.value or not can_render(settings, match.id):
+        raise api_error(status.HTTP_409_CONFLICT, "not_processed",
+                        "The overlay can be made once the match has been processed")
+    try:
+        state = start_render(settings, match.id)
+    except OSError as exc:
+        logger.exception("Could not start the overlay render for match %s", match.id)
+        raise api_error(status.HTTP_500_INTERNAL_SERVER_ERROR, "render_not_started",
+                        "The overlay video could not be started on this PC") from exc
+    message = None if state != OverlayState.FAILED else overlay_status(settings, match.id)[1]
+    return OverlayStatusOut(state=state.value, message=message, can_render=True)

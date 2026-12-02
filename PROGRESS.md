@@ -4,7 +4,7 @@ Single place that records what is built, what remains and what was decided. Read
 session and update it after every step (date, what changed, test result). Requirements live in
 docs/Tennex_SRS.pdf and docs/Tennex_Scope.pdf; module numbers follow the scope (1-11).
 
-Last full code review: 2026-11-30. Unit tests: 423 passed, 1 skipped (matplotlib not installed).
+Last full code review: 2026-11-30. Unit tests: 441 passed, 1 skipped (matplotlib not installed); frontend (Vitest): 15 passed.
 
 ## How the pipeline runs today
 
@@ -41,7 +41,7 @@ heavy runs go to Colab T4 (notebooks/).
 | 6 Event engine | Implemented, low recall | Ace, fault, double fault, net fault, winner, unforced error, gatekeeper, in/out with uncertainty and close_call flag. Ignores hits and bounces outside play (TS-10, Phase 5). Missing: LET/net contact, in_out_call emission. Match 6 (90 s): 1 event. |
 | 7 Commentary | Not started (deferred) | Only config keys (Anthropic and Groq). |
 | 8 TTS | Not started (deferred) | Only config keys (Coqui, ElevenLabs). |
-| 9 Web app | In progress | Phase 1 done: DB schema (migration 0002). Phase 2 done: FastAPI app factory, JWT auth (sign-up, sign-in with lockout, me, refresh), admin approvals, role and ownership checks, create_admin CLI. Phase 3 done: upload (streamed, MP4 <= 4 GB, OpenCV check, job queued), own/admin/public lists, delete, events, game states, video and overlay with Range. Phase 4 done: orchestrator run_match, worker + FIFO launcher with dead-worker detection, retry, Colab import, WebSocket status. Phase 4b done: PROCESSING_MODE local/colab, automatic Colab processing through Google Drive (docs/processing.md). Phase 5 done: play / non-play. Next: player identity (Phase 6). No frontend yet. |
+| 9 Web app | In progress | Phase 1 done: DB schema (migration 0002). Phase 2 done: FastAPI app factory, JWT auth (sign-up, sign-in with lockout, me, refresh), admin approvals, role and ownership checks, create_admin CLI. Phase 3 done: upload (streamed, MP4 <= 4 GB, OpenCV check, job queued), own/admin/public lists, delete, events, game states, video and overlay with Range. Phase 4 done: orchestrator run_match, worker + FIFO launcher with dead-worker detection, retry, Colab import, WebSocket status. Phase 4b done: PROCESSING_MODE local/colab, automatic Colab processing through Google Drive (docs/processing.md). Phase 5 done: play / non-play. First frontend (part of Phases 7 + 8, agreed with the user for the 30% demo): sign-in/up, pending, approvals, my matches, upload, live status, overlay video in the browser; no score/events view yet. Phase 6 on hold. |
 | 10 PDF report | Not started | |
 | 11 Highlights | Not started | Includes auto-zoom close-call replay. |
 | Evaluation TS-1..14 | Not started | No labels, no evaluate script. |
@@ -321,3 +321,58 @@ Constraint: pretrained models only, no fine-tuning.
   single-hit points (2, 4, 13, 22) are inside play shots, so Phase 5 does not remove them.
   Tests: 423 passed, 1 skipped (18 new in test_play.py; one new orchestrator test; frames/court
   fixtures and the manifest version updated).
+- 2026-12-02: PLAY_MIN_DURATION_S 3.0 -> 1.0 (agreed with the user). Checked all 49 shots of the
+  US Open video by eye (3 frames each): 48 of 49 right with 3 s; the one error was shot 44, a
+  2.6 s main-camera shot that is the match point (court 100%, players 100%). Non-play shots are
+  close-ups (13), low side-camera walking/serve shots (11), crowd (2), ball kid (1), side-camera
+  serve at the start (1), handshake (1), end screen (1); no slow-motion replays in this video.
+  With 1 s: 19 play shots, all 23 points kept, same 13 events and score. Known gap: a replay
+  shown from the main camera would pass the court/player checks (not in this video). Tests:
+  424 passed, 1 skipped (test_play thresholds now 0.9 s / 1.0 s / 2.6 s).
+- 2026-12-02: First frontend + browser-playable overlay (the user asked for the overlay only for
+  now, scoring views in the 60% milestone; Phase 6 on hold). Stack checked against SRS CON-5/UI-1
+  and Scope: Python/FastAPI/PostgreSQL/WebSockets back end, React (JavaScript) + Tailwind + Axios
+  front end (Vite). Back end: app/video_encode.py (ffmpeg H.264 yuv420p +faststart; ffmpeg from
+  PATH or imageio-ffmpeg==0.5.1, added to requirements.txt); scripts/render_tracks.py writes mp4v
+  to a side file then H.264 (--no-h264 keeps the old output, --data-dir added); app/overlay.py
+  renders on the PC in a detached process (states missing/rendering/ready/failed, marker with pid,
+  logs/overlay_<id>.log, failure reason from the log); media tokens (security.py: scope "media",
+  one match, 240 min, refused as login tokens) because <video> cannot send headers (CI-6);
+  /video and /overlay accept ?token= (deps.MediaMatch); new endpoints POST .../media_token, GET
+  .../overlay/status, POST .../overlay (409 unless completed with tracks). Deviation from the
+  brief's Phase 7 ("render step at the end of run_match"): rendered on the PC on demand, so the
+  large overlay never travels through Google Drive. frontend/: Vite 7.3.8, React 18.3.1, React
+  Router 7.18.5, Axios 1.21.1, Tailwind 3.4.17, Vitest 4.1.12 (npm audit: 0 vulnerabilities;
+  .npmrc legacy-peer-deps for an npm 10 peer-resolution bug). Pages: sign in, sign up, pending,
+  approvals (admin), my matches, upload (progress bar), match (WebSocket status + stage list,
+  retry on failure, delete; overlay rendered automatically when completed and played with a
+  media token). Session renewed every 5 min while active (SEC-6). Text labels on every badge
+  (USE-2). Checked end to end on a scratch API (port 8001, own SQLite and data dir): US Open
+  clip uploaded, match 3 tracks imported, overlay rendered by the API in 4.5 min (41 MB H.264,
+  was 283 MB mp4v), served through the Vite proxy with Range (206, moov at the start), WebSocket
+  through the proxy, no-token and media-token-as-login refused (401); a frame checked by eye.
+  Tests: 438 passed, 1 skipped (14 new in test_overlay.py); frontend 13 passed.
+- 2026-12-03: Fixed corrupted overlays (matches 4 and 5 played wrongly in the browser: frame 711
+  shown at 0:14). Cause: React StrictMode runs page effects twice in development, so the match
+  page sent two render requests at once; the API started two render processes, which wrote the
+  same temporary files (render log: WinError 32 on the rename), leaving H.264 files with broken
+  NAL units (match 5: 39 of 750 frames decodable). Fix: overlay.start_render checks and starts
+  under a lock with the marker written before release; temporary files carry the process id
+  (render_tracks .mp4v-<pid>, video_encode .encoding-<pid>); replace_when_free retries the final
+  rename while Windows has the target open; the page asks for a render once per visit (useRef).
+  Corrupted overlays of matches 4 and 5 deleted (re-made on opening); match 5 re-rendered from the
+  CLI: 750/750 frames, 0 decode errors, frame 350 at 14.0 s. Tests: 441 passed, 1 skipped (3 new:
+  five simultaneous requests start one render, rename retry, per-process temp names).
+- 2026-12-03: Old vs new pipeline on the same 720p clip (usopen_final_1m00_720p.mp4, 750 frames,
+  25 fps): match 100 (1 Dec code: full precision, court every frame, no play step) vs match 7
+  (half precision, court every 10th frame, play step): same 17 model bounces and same 14 final
+  bounces (incl. far-court 376, 441, 534, 600), ball seen 581 vs 579 frames (2 differ), same
+  events (winners at 191 and 441). One difference: the serve hit at 525 is missing in match 7
+  (13 vs 14 hits; no bounce or event changed; to look at with the event engine). video1_10s:
+  match 1 (old) and match 6 (new) identical. The bounces missing in match 5 come from its 480p
+  source (usopen_final_1m00.mp4, 854x480, 400 kb/s): around them the ball was seen on 1-4 of 7
+  frames vs 6-7 of 7 in the 720p copy.
+- 2026-12-03: Frontend fix: after an admin signed out on Approvals, the next (non-admin) user landed
+  on "You don't have permission to view this page". Sign out now goes to /signin without
+  remembering the page, and lib/format.landingPage sends non-admins to My matches whenever the
+  remembered page is an admin page. Frontend tests: 15 passed (3 new).

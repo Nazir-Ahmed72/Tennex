@@ -35,11 +35,14 @@ Final Year Project, COMSATS University. Requirements: [SRS](docs/Tennex_SRS.pdf)
 | 4 Player detection + tracking | Done |
 | 5 Scoring state machine (ITF rules, tiebreaks) | Done |
 | 6 Event engine (serve faults, aces, winners, errors, in/out) | Implemented, recall still low |
-| 9 Web app (FastAPI + React) | In progress: database, API, sign-in, approvals, upload and background processing done; UI next |
+| 9 Web app (FastAPI + React) | In progress: database, API, sign-in, approvals, upload, background processing and a first React UI (upload, live status, overlay video) done; score and events views next |
 | 7 Commentary, 8 Text-to-speech, 10 PDF report, 11 Highlights | Planned |
 
-The pipeline currently runs from the command line. [PROGRESS.md](PROGRESS.md) has the detailed
-status, the agreed architecture and the milestone plan.
+[PROGRESS.md](PROGRESS.md) has the detailed status, the agreed architecture and the milestone plan.
+
+**Technology** (as specified in the SRS, CON-5 and UI-1, and the Scope): back end in Python with
+FastAPI, PostgreSQL and WebSockets; front end in React (JavaScript) with Tailwind CSS and Axios,
+built with Vite.
 
 ## How it works
 
@@ -93,7 +96,7 @@ docs/                  SRS and scope documents; processing.md (local vs Colab pr
 models/                pretrained weights (not in git, see models/README.md)
 data/                  videos, tracks, media (not in git)
 third_party/           cloned reference repositories (not in git)
-frontend/              React app (coming in the web app milestone)
+frontend/              React + Vite + Tailwind web app (sign-in, approvals, upload, status, overlay video)
 ```
 
 ## Requirements
@@ -211,6 +214,25 @@ cd backend
 The API applies any pending migrations when it starts. Check it at
 <http://127.0.0.1:8000/api/health>; the interactive API docs are at <http://127.0.0.1:8000/docs>.
 
+### 10. Start the web app
+
+Needs Node.js 20.19+ or 22.12+. In a second PowerShell window:
+
+```powershell
+cd frontend
+npm install
+npm run dev
+```
+
+Open <http://localhost:5173> and sign in with the administrator from step 8. The development server
+forwards `/api` and `/ws` to the API on port 8000, so both must be running.
+
+In the app: **Upload match** → the match page shows the live processing progress → when it is
+completed the page draws the **overlay video** on this PC (about as long as the video itself, e.g.
+5 minutes for a 4-minute clip) and plays it in the browser. The overlay is converted to H.264 with
+ffmpeg; if ffmpeg is not installed, the `imageio-ffmpeg` package from `backend\requirements.txt`
+provides it.
+
 ## Running the pipeline
 
 ### Through the web app
@@ -281,6 +303,15 @@ cd backend
 
 The tests never touch `data/` or your real database: each one uses a temporary folder and SQLite
 file. One test is skipped when matplotlib is not installed.
+
+Front-end tests (Vitest), from a PowerShell window opened at `E:\...` (Vitest fails with "Cannot read
+properties of undefined (reading 'config')" when the drive letter in the current path is lower case,
+as in some editor terminals):
+
+```powershell
+cd frontend
+npm test
+```
 
 ## Data contracts
 

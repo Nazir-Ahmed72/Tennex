@@ -10,7 +10,7 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Annotated
 
-from fastapi import Depends, Request, status
+from fastapi import Depends, Query, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
@@ -18,7 +18,7 @@ from app.api.errors import MSG_MATCH_NOT_FOUND, MSG_NO_PERMISSION, api_error
 from app.config import Settings
 from app.db.models import Match, User, UserRole, UserStatus
 from app.db.session import get_db
-from app.security import TokenError, decode_access_token
+from app.security import TokenError, decode_access_token, decode_media_token
 
 # auto_error=False: we return our own error shape instead of FastAPI's bare 403.
 _bearer = HTTPBearer(auto_error=False)
@@ -96,3 +96,32 @@ def get_owned_match(match_id: int, user: CurrentUser, db: DbSession) -> Match:
 
 
 OwnedMatch = Annotated[Match, Depends(get_owned_match)]
+
+
+def get_media_match(
+    match_id: int,
+    db: DbSession,
+    settings: AppSettings,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
+    token: Annotated[str | None, Query(description="media token from POST .../media_token")] = None,
+) -> Match:
+    """For the video files only (CI-6): a login token in the header, or a media token for this
+    match in the URL, because a browser <video> element cannot send headers. Same ownership
+    rule and the same 404 as get_owned_match."""
+    try:
+        if credentials is not None:
+            user_id = decode_access_token(credentials.credentials, settings.jwt_secret)
+        elif token is not None:
+            user_id = decode_media_token(token, settings.jwt_secret, match_id)
+        else:
+            raise api_error(status.HTTP_401_UNAUTHORIZED, "not_authenticated", "Sign in to continue")
+    except TokenError:
+        raise api_error(status.HTTP_401_UNAUTHORIZED, "session_expired",
+                        "Your session has ended. Sign in again") from None
+    user = db.get(User, user_id)
+    if user is None or user.status != UserStatus.ACTIVE.value:
+        raise api_error(status.HTTP_401_UNAUTHORIZED, "account_inactive", "This account is not active")
+    return get_owned_match(match_id, user, db)
+
+
+MediaMatch = Annotated[Match, Depends(get_media_match)]

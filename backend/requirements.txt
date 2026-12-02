@@ -17,3 +17,5 @@ numpy==2.2.6
 pandas==2.3.3
 pyarrow==25.0.1
 opencv-python==5.0.0.93
+# Browser-playable video (refinement 6): an ffmpeg binary, used when ffmpeg is not on PATH.
+imageio-ffmpeg==0.5.1
