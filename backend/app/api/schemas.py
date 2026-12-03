@@ -31,6 +31,17 @@ class RequestModel(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
+def check_password_rules(value: str) -> str:
+    """FR2.1: the same rules for sign-up and for a password set by an administrator (FR14.4)."""
+    if len(value) < MIN_PASSWORD_LEN:
+        raise ValueError(f"password must have at least {MIN_PASSWORD_LEN} characters")
+    if not (re.search(r"[A-Za-z]", value) and re.search(r"\d", value)):
+        raise ValueError("password must include letters and digits")
+    if len(value.encode("utf-8")) > BCRYPT_MAX_PASSWORD_BYTES:
+        raise ValueError(f"password must be at most {BCRYPT_MAX_PASSWORD_BYTES} bytes")
+    return value
+
+
 class RegisterRequest(RequestModel):
     """Sign-up form (FR2.1-FR2.4)."""
 
@@ -57,13 +68,7 @@ class RegisterRequest(RequestModel):
     @field_validator("password")
     @classmethod
     def _password(cls, value: str) -> str:
-        if len(value) < MIN_PASSWORD_LEN:
-            raise ValueError(f"password must have at least {MIN_PASSWORD_LEN} characters")
-        if not (re.search(r"[A-Za-z]", value) and re.search(r"\d", value)):
-            raise ValueError("password must include letters and digits")
-        if len(value.encode("utf-8")) > BCRYPT_MAX_PASSWORD_BYTES:
-            raise ValueError(f"password must be at most {BCRYPT_MAX_PASSWORD_BYTES} bytes")
-        return value
+        return check_password_rules(value)
 
     @field_validator("organisation")
     @classmethod
@@ -142,6 +147,11 @@ class MatchOut(BaseModel):
     frame_count: int | None
     created_at: datetime
     updated_at: datetime
+    published_at: datetime | None = None
+    # Filled by the list endpoints, not stored on the match:
+    tournament_name: str | None = None  # FR13.3
+    owner_username: str | None = None  # shown to administrators in All Matches
+    queue_position: int | None = None  # FR6.8: 1 = next to be processed; None when not queued
 
 
 class PublicMatchOut(BaseModel):
@@ -160,6 +170,7 @@ class PublicMatchOut(BaseModel):
     round: str | None
     duration_s: float | None
     created_at: datetime
+    published_at: datetime | None = None  # FR3.1
 
 
 class GameStateOut(BaseModel):
@@ -186,3 +197,74 @@ class OverlayStatusOut(BaseModel):
     state: Literal["missing", "rendering", "ready", "failed"]
     message: str | None
     can_render: bool  # the match has the tracks a render needs
+
+
+# ---------------------------------------------------------------- tournaments (FR13)
+
+
+class TournamentCreate(RequestModel):
+    """FR13.2: name, start and end dates and a venue; names are unique per organizer."""
+    name: str = Field(min_length=2, max_length=NAME_MAX_LEN)
+    start_date: date | None = None
+    end_date: date | None = None
+    venue: str | None = Field(default=None, max_length=NAME_MAX_LEN)
+
+    @field_validator("venue")
+    @classmethod
+    def _blank_venue_is_none(cls, value: str | None) -> str | None:
+        return value or None
+
+    @model_validator(mode="after")
+    def _dates_in_order(self) -> TournamentCreate:
+        if self.start_date and self.end_date and self.end_date < self.start_date:
+            raise ValueError("end_date cannot be before start_date")
+        return self
+
+
+class TournamentOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    name: str
+    start_date: date | None
+    end_date: date | None
+    venue: str | None
+    created_at: datetime
+    match_count: int = 0
+
+
+class TournamentListOut(BaseModel):
+    """FR13.1: the organizer's tournaments, plus the number of their matches without a tournament."""
+    tournaments: list[TournamentOut]
+    other_matches: int
+
+
+# ---------------------------------------------------------------- account management (FR14.4)
+
+
+class RoleChangeRequest(RequestModel):
+    role: UserRole
+
+
+class PasswordResetRequest(RequestModel):
+    """FR14.4, LI-15: only an administrator resets a password; same rules as sign-up."""
+    password: str
+    password_confirm: str
+
+    @field_validator("password")
+    @classmethod
+    def _password(cls, value: str) -> str:
+        return check_password_rules(value)
+
+    @model_validator(mode="after")
+    def _passwords_match(self) -> PasswordResetRequest:
+        if self.password != self.password_confirm:
+            raise ValueError("password_confirm does not match password")
+        return self
+
+
+# ---------------------------------------------------------------- publishing (FR15)
+
+
+class PublishableMatchOut(MatchOut):
+    """FR15.2: an administrator's upload with where it stands for the public area."""
+    publish_state: Literal["processing", "ready", "published", "failed"]

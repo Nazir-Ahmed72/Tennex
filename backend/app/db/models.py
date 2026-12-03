@@ -31,6 +31,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -157,13 +158,18 @@ class User(Base):
 
 
 class Tournament(Base):
+    """A Tournament Organizer's tournament (FR13). Private to the organizer who created it."""
+
     __tablename__ = "tournaments"
+    # FR13.2: tournament names are unique per organizer (migration 0004).
+    __table_args__ = (UniqueConstraint("organizer_id", "name", name="uq_tournaments_organizer_id_name"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     organizer_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     name: Mapped[str] = mapped_column(String(NAME_MAX_LEN))
     start_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     end_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    venue: Mapped[str | None] = mapped_column(String(NAME_MAX_LEN), nullable=True)  # FR13.2, migration 0004
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     def __repr__(self) -> str:
@@ -199,6 +205,9 @@ class Match(Base):
     visibility: Mapped[str] = mapped_column(
         String(20), default=Visibility.PRIVATE.value, server_default=Visibility.PRIVATE.value
     )
+    # When an administrator published it (FR15.3); the public list shows and sorts by it (FR3.1,
+    # FR3.3). Migration 0004.
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # Upload form fields (FR6.3, FR6.4). A deleted tournament leaves its matches in place.
     tournament_id: Mapped[int | None] = mapped_column(
         ForeignKey("tournaments.id", ondelete="SET NULL"), nullable=True, index=True

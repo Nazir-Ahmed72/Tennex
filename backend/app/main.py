@@ -18,7 +18,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.routes import admin, auth, health, matches, ws
+from app.api.routes import admin, auth, health, matches, tournaments, ws
 from app.config import Settings, get_settings
 from app.db.migrate import upgrade_to_head
 from app.db.session import get_session_factory, init_db
@@ -68,6 +68,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_headers=["Authorization", "Content-Type", "Range"],
         expose_headers=["Content-Range", "Accept-Ranges", "Content-Length"],
     )
-    for module in (health, auth, admin, matches, ws):
+    for module in (health, auth, admin, matches, tournaments, ws):
         app.include_router(module.router)
     return app

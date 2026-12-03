@@ -12,15 +12,16 @@ import logging
 import shutil
 from datetime import date
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Form, Query, Request, Response, UploadFile, status
 from fastapi.responses import FileResponse
-from sqlalchemy import Select, or_, select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import AppSettings, CurrentUser, DbSession, MediaMatch, OwnedMatch
 from app.api.errors import api_error
+from app.api.match_views import search, to_match_out
 from app.api.schemas import GameStateOut, MatchOut, MediaTokenOut, OverlayStatusOut, PublicMatchOut
 from app.config import Settings
 from app.contracts.events import Event
@@ -184,41 +185,71 @@ def upload_match(
 # ---------------------------------------------------------------- lists
 
 
+Order = Literal["newest", "oldest"]
+
+
 @router.get("/public", response_model=list[PublicMatchOut])
-def list_public_matches(db: DbSession, q: str | None = None) -> list[Match]:
-    """FR3, FR22.9: published matches for everyone, no sign-in. Newest first."""
+def list_public_matches(db: DbSession, q: str | None = None, order: Order = "newest") -> list[Match]:
+    """FR3.1-FR3.3, FR22.9: published matches for everyone, no sign-in; sorted by publish date."""
     stmt = select(Match).where(Match.visibility == Visibility.PUBLIC.value)
-    return list(db.scalars(_search(stmt, q).order_by(Match.created_at.desc(), Match.id.desc())))
+    published = func.coalesce(Match.published_at, Match.created_at)
+    keys = (published.desc(), Match.id.desc()) if order == "newest" else (published.asc(), Match.id.asc())
+    return list(db.scalars(search(stmt, q).order_by(*keys)))
 
 
-def _search(stmt: Select[tuple[Match]], q: str | None) -> Select[tuple[Match]]:
-    """FR5.2: search by title or either player's name."""
-    if not q or not q.strip():
-        return stmt
-    pattern = f"%{q.strip()}%"
-    return stmt.where(or_(Match.title.ilike(pattern), Match.player1_name.ilike(pattern),
-                          Match.player2_name.ilike(pattern)))
+def _public_match(db: DbSession, match_id: int) -> Match:
+    """A published match; anything else (private, missing) is the same 404 (FR22.8, FR22.9)."""
+    match = db.get(Match, match_id)
+    if match is None or match.visibility != Visibility.PUBLIC.value:
+        raise api_error(status.HTTP_404_NOT_FOUND, "match_not_found", "Match not found")
+    return match
+
+
+@router.get("/public/{match_id}", response_model=PublicMatchOut)
+def get_public_match(match_id: int, db: DbSession) -> Match:
+    """FR3.5, FR4: open a published match without signing in (read-only, FR4.6)."""
+    return _public_match(db, match_id)
+
+
+@router.get("/public/{match_id}/overlay/status", response_model=OverlayStatusOut)
+def get_public_overlay_status(match_id: int, db: DbSession, settings: AppSettings) -> OverlayStatusOut:
+    match = _public_match(db, match_id)
+    state, _ = overlay_status(settings, match.id)
+    return OverlayStatusOut(state=state.value, message=None, can_render=False)  # viewers never start renders
+
+
+@router.get("/public/{match_id}/overlay")
+def get_public_overlay(match_id: int, db: DbSession, settings: AppSettings) -> FileResponse:
+    """FR4.1: the processed video of a published match, for anyone (HTTP Range for seeking)."""
+    match = _public_match(db, match_id)
+    return _file_or_404(overlay_path(settings.data_dir, match.id), settings.data_dir, "overlay")
 
 
 @router.get("", response_model=list[MatchOut])
 def list_matches(user: CurrentUser, db: DbSession, q: str | None = None,
-                 status_filter: Annotated[MatchStatus | None, Query(alias="status")] = None) -> list[Match]:
-    """FR5.1, FR1.4: a user sees only their own matches; an administrator sees all. Newest first."""
+                 status_filter: Annotated[MatchStatus | None, Query(alias="status")] = None,
+                 order: Order = "newest",
+                 mine: Annotated[bool, Query(description="administrators: only their own uploads")] = False,
+                 ) -> list[MatchOut]:
+    """FR5.1-FR5.3, FR6.8: a user sees only their own matches; an administrator sees all (All
+    Matches, UI-2) unless `mine` is set (My Matches). Search, status filter, newest or oldest first."""
     stmt = select(Match)
-    if user.role != UserRole.ADMIN.value:
+    is_admin = user.role == UserRole.ADMIN.value
+    if not is_admin or mine:
         stmt = stmt.where(Match.owner_id == user.id)
     if status_filter is not None:
         stmt = stmt.where(Match.status == status_filter.value)
-    return list(db.scalars(_search(stmt, q).order_by(Match.created_at.desc(), Match.id.desc())))
+    keys = (Match.created_at.desc(), Match.id.desc()) if order == "newest" else (Match.created_at.asc(), Match.id.asc())
+    return to_match_out(db, db.scalars(search(stmt, q).order_by(*keys)), with_owner=is_admin)
 
 
 # ---------------------------------------------------------------- one match
 
 
 @router.get("/{match_id}", response_model=MatchOut)
-def get_match(match: OwnedMatch) -> Match:
+def get_match(match: OwnedMatch, user: CurrentUser, db: DbSession) -> MatchOut:
     """FR22.7: the owner or an administrator gets the match; anyone else gets 404 (FR22.8)."""
-    return match
+    return to_match_out(db, [match], with_owner=user.role == UserRole.ADMIN.value)[0]
 
 
 @router.delete("/{match_id}", status_code=status.HTTP_204_NO_CONTENT)
