@@ -35,7 +35,7 @@ Final Year Project, COMSATS University. Requirements: [SRS](docs/Tennex_SRS.pdf)
 | 4 Player detection + tracking | Done |
 | 5 Scoring state machine (ITF rules, tiebreaks) | Done |
 | 6 Event engine (serve faults, aces, winners, errors, in/out) | Implemented, recall still low |
-| 9 Web app (FastAPI + React) | In progress: database, API, sign-in, approvals, upload, background processing and a first React UI (upload, live status, overlay video) done; score and events views next |
+| 9 Web app (FastAPI + React) | In progress: sign-in and approvals; upload, live status and overlay video; screens per role as in the SRS (public matches for visitors, My Matches, Tournaments for organizers, account management and publishing for administrators) done; score, event log and evaluation tools next |
 | 7 Commentary, 8 Text-to-speech, 10 PDF report, 11 Highlights | Planned |
 
 [PROGRESS.md](PROGRESS.md) has the detailed status, the agreed architecture and the milestone plan.
@@ -46,17 +46,103 @@ built with Vite.
 
 ## How it works
 
+### System context
+
+Who uses Tennex and which outside systems it talks to. Everything inside the green box (web app,
+API, PostgreSQL, the video and track files) runs on the user's PC; only the heavy vision pipeline
+goes to Google Colab's free GPU, through a shared Google Drive folder. Colab never sees the
+database.
+
+```mermaid
+flowchart LR
+    analyst["<b>Analyst</b><br/>coach, broadcaster,<br/>organizer or general user"]
+    admin["<b>Administrator</b>"]
+    tennex(["<b>Tennex</b><br/>web app, API and database<br/>on the user's PC"])
+    drive[("<b>Google Drive</b><br/>Tennex_gpu exchange folder")]
+    colab["<b>Google Colab</b><br/>free T4 GPU,<br/>runs the vision pipeline"]
+    github["<b>GitHub</b><br/>Tennex source code"]
+    ai["<b>LLM and text-to-speech</b><br/>Anthropic, Groq, ElevenLabs<br/><i>planned, 60% milestone</i>"]
+
+    analyst -->|"match video, player names"| tennex
+    tennex -->|"live progress, overlay video,<br/>events and score"| analyst
+    admin -->|"approve or reject accounts"| tennex
+    tennex -->|"video and job ticket out,<br/>tracks and results back"| drive
+    drive -->|"jobs in, results out<br/>(synced folder)"| colab
+    colab -->|"progress and results"| drive
+    github -->|"code, git clone"| colab
+    tennex -.->|"events for commentary"| ai
+
+    classDef planned stroke-dasharray: 5 5,color:#666
+    classDef system fill:#065f46,color:#fff,stroke:#064e3b
+    class ai planned
+    class tennex system
 ```
-video ─► 1 Ingestion ─► 2 Ball (TrackNet) ─► 3 Court (14 keypoints) ─► 4 Players (YOLOv8 + ByteTrack)
-            │                 │ bounces (CatBoost + rules)   │ pixel → metre homography
-            ▼                 ▼                               ▼
-                    Parquet tracks in data/tracks/<match_id>/
-                                     │
-                                     ▼
-                  6 Event engine ─► 5 Scoring FSM ─► events.jsonl, game_states.jsonl
-                                     │
-                                     ▼
-                        overlay video in data/media/<match_id>/
+
+### Processing a match (orchestration)
+
+What happens from upload to the overlay video in the browser. `PROCESSING_MODE` in `.env` decides
+whether the pipeline runs on this PC or on Colab ([docs/processing.md](docs/processing.md)); the
+rest is the same. Matches are processed one at a time, oldest first, and the page follows the
+progress live over a WebSocket.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as User (browser)
+    participant API as Tennex API<br/>FastAPI, on the PC
+    participant DB as PostgreSQL
+    participant W as Local worker<br/>.venv-vision
+    participant D as Google Drive<br/>Tennex_gpu
+    participant C as Colab worker<br/>T4 GPU
+    participant R as Overlay renderer<br/>on the PC
+
+    U->>API: Upload MP4 and player names
+    API->>DB: Match and job saved, queued (one at a time, oldest first)
+    alt PROCESSING_MODE=local
+        API->>W: Start scripts/worker.py
+        W->>W: run_match, every stage (see the pipeline below)
+        W->>DB: Progress, events and score states
+    else PROCESSING_MODE=colab
+        API->>D: Video and job.json (sync agent, every 5 s)
+        C->>D: Claim the job (claimed.json, checked every 30 s)
+        C->>C: run_match on the GPU
+        C->>D: progress.json, then tracks and done.json
+        API->>D: Read progress, wait until every result file has synced
+        API->>DB: Import events and score states, match completed
+    end
+    API-->>U: WebSocket: stage, progress, completed or error
+    U->>API: Open the match page
+    API->>R: Render the overlay (background, once per match)
+    R->>R: Draw tracks on the video, convert to H.264
+    U->>API: GET overlay with a media token (HTTP Range)
+    API-->>U: Video stream, seekable in the browser
+```
+
+### The pipeline (`run_match`)
+
+The stages run in this fixed order; each one reads the files of the stages before it and writes
+its own (in italics). Every stage is recorded in `manifest.json`: a finished stage is skipped on
+the next run, and an interrupted one (for example a Colab disconnect) continues from its last
+1,000-frame chunk.
+
+```mermaid
+flowchart TD
+    V[/"Match video, MP4"/] --> F
+    subgraph run_match ["run_match: the same pipeline on Colab's GPU or on this PC"]
+        F["<b>1 Frames</b> · PySceneDetect<br/>exact frame count, camera cuts<br/><i>frames.parquet</i>"]
+        B["<b>2 Ball</b> · TrackNet + CatBoost<br/>ball position every frame, bounces<br/><i>ball.parquet</i>"]
+        C["<b>3 Court</b> · TennisCourtDetector<br/>14 keypoints, pixel to metre homography<br/><i>court.parquet</i>"]
+        P["<b>4 Players</b> · YOLOv8 + ByteTrack<br/>both players, positions in metres<br/><i>players.parquet</i>"]
+        PL["<b>Play / non-play</b><br/>replays, close-ups and crowd shots marked<br/><i>is_play in frames.parquet</i>"]
+        BR["<b>Bounce rules</b><br/>racket hits found, false bounces removed<br/><i>bounce_report.json</i>"]
+        EV["<b>6 Events + 5 Score</b><br/>faults, aces, winners, errors, ITF scoring<br/><i>events.jsonl, game_states.jsonl</i>"]
+        F --> B --> C --> P --> PL --> BR --> EV
+    end
+    EV --> DB[("PostgreSQL<br/>events and score states")]
+    run_match --> O[/"Overlay video, H.264<br/>drawn from the tracks on the PC"/]
+
+    classDef out fill:#ecfdf5,stroke:#047857
+    class DB,O out
 ```
 
 - **Stored tracks, not frames.** Each stage writes one validated Parquet file per track (ball,

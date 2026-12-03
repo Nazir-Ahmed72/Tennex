@@ -4,7 +4,7 @@ Single place that records what is built, what remains and what was decided. Read
 session and update it after every step (date, what changed, test result). Requirements live in
 docs/Tennex_SRS.pdf and docs/Tennex_Scope.pdf; module numbers follow the scope (1-11).
 
-Last full code review: 2026-11-30. Unit tests: 441 passed, 1 skipped (matplotlib not installed); frontend (Vitest): 15 passed.
+Last full code review: 2026-11-30. Unit tests: 468 passed, 1 skipped (matplotlib not installed); frontend (Vitest): 20 passed.
 
 ## How the pipeline runs today
 
@@ -41,7 +41,7 @@ heavy runs go to Colab T4 (notebooks/).
 | 6 Event engine | Implemented, low recall | Ace, fault, double fault, net fault, winner, unforced error, gatekeeper, in/out with uncertainty and close_call flag. Ignores hits and bounces outside play (TS-10, Phase 5). Missing: LET/net contact, in_out_call emission. Match 6 (90 s): 1 event. |
 | 7 Commentary | Not started (deferred) | Only config keys (Anthropic and Groq). |
 | 8 TTS | Not started (deferred) | Only config keys (Coqui, ElevenLabs). |
-| 9 Web app | In progress | Phase 1 done: DB schema (migration 0002). Phase 2 done: FastAPI app factory, JWT auth (sign-up, sign-in with lockout, me, refresh), admin approvals, role and ownership checks, create_admin CLI. Phase 3 done: upload (streamed, MP4 <= 4 GB, OpenCV check, job queued), own/admin/public lists, delete, events, game states, video and overlay with Range. Phase 4 done: orchestrator run_match, worker + FIFO launcher with dead-worker detection, retry, Colab import, WebSocket status. Phase 4b done: PROCESSING_MODE local/colab, automatic Colab processing through Google Drive (docs/processing.md). Phase 5 done: play / non-play. First frontend (part of Phases 7 + 8, agreed with the user for the 30% demo): sign-in/up, pending, approvals, my matches, upload, live status, overlay video in the browser; no score/events view yet. Phase 6 on hold. |
+| 9 Web app | In progress | Phase 1 done: DB schema (migration 0002). Phase 2 done: FastAPI app factory, JWT auth (sign-up, sign-in with lockout, me, refresh), admin approvals, role and ownership checks, create_admin CLI. Phase 3 done: upload (streamed, MP4 <= 4 GB, OpenCV check, job queued), own/admin/public lists, delete, events, game states, video and overlay with Range. Phase 4 done: orchestrator run_match, worker + FIFO launcher with dead-worker detection, retry, Colab import, WebSocket status. Phase 4b done: PROCESSING_MODE local/colab, automatic Colab processing through Google Drive (docs/processing.md). Phase 5 done: play / non-play. First frontend (part of Phases 7 + 8, agreed with the user for the 30% demo): sign-in/up, pending, approvals, my matches, upload, live status, overlay video in the browser; no score/events view yet. Phase 6 (player identity) moved to the 60% milestone. Role screens (2026-12-03, SRS Table 2.2/UI-2): viewer public matches + public match view (overlay), My Matches search/filter/sort/queue position, Organizer Tournaments (M13), admin All Matches, Users & Approvals with account management (M14), Publish (M15). Not built: Evaluation tools (M16, needs EngineConfig: 60%). |
 | 10 PDF report | Not started | |
 | 11 Highlights | Not started | Includes auto-zoom close-call replay. |
 | Evaluation TS-1..14 | Not started | No labels, no evaluate script. |
@@ -56,6 +56,8 @@ Models in backend/app/db/models.py; contract <-> row conversion in backend/app/d
 |---|---|
 | 0001 | `matches` (id, title, source_type, source_uri, video_path, status, progress, error_message, duration_s, fps, width, height, frame_count, created_at, updated_at) |
 | 0002 | `users` (email and username unique, password_hash, full_name, organisation, role general/coach/broadcaster/organizer/admin, status pending/active/rejected/deactivated, failed_login_count, locked_until, created_at, approved_at, rejected_at, approved_by -> users); `tournaments` (organizer_id -> users, name, start/end date); `matches` + owner_id -> users (nullable only for pre-0002 rows), visibility private/public (default private), tournament_id (SET NULL), round, match_date, player1/2_name, surface hard/clay/grass, best_of 3/5 (check); `jobs` (match_id CASCADE, stage, status queued/running/done/failed, progress 0..1 check, error, pid, created/started/finished_at); `events` (event_id pk, match_id CASCADE, type, frame_idx, t_ms, player_id, ends_point, point_winner, source, supersedes, data JSON = other Event fields); `game_states` (match_id CASCADE, after_event_id, t_ms, state JSON = GameState); `settings` (key pk, value JSON, updated_at) |
+| 0003 | `jobs.runner` local/colab (Phase 4b) |
+| 0004 | `tournaments.venue` + unique (organizer_id, name) (FR13.2); `matches.published_at` (FR3.1, FR3.3; already public matches get updated_at) |
 
 Fields beyond the original refinement-5 list, taken from the SRS (agreed 2026-11-30): username,
 organisation (FR2.1), status deactivated (FR1.3, FR14.4, SEC-3), failed_login_count + locked_until
@@ -77,9 +79,14 @@ app/api/ (deps, errors, schemas, routes/), app/security.py, app/accounts.py, scr
 | GET /api/auth/me, POST /api/auth/refresh | signed in | token lasts 30 min; the client refreshes while active (SEC-6) |
 | GET /api/admin/users?status=&role=&q= | admin | FR14.1, FR14.5; oldest first |
 | POST /api/admin/users/{id}/approve, /reject | admin | FR14.2, FR14.3, FR22.6; Pending only, else 409 |
+| POST /api/admin/users/{id}/role {role}, /deactivate, /reactivate, /reset_password {password, password_confirm} | admin | FR14.4, LI-15: not on the admin's own account; never leaves zero active admins (409); reset and reactivate clear the sign-in lockout |
+| GET /api/admin/publishable?q=&state= | admin | FR15.2, FR15.5: administrators' uploads with publish_state processing/ready/published/failed |
+| POST /api/admin/matches/{id}/publish, /unpublish | admin | FR15.3, FR15.4: admin uploads only (409), publish needs completed (409), sets published_at and starts the overlay render if missing |
+| GET/POST /api/tournaments, GET /api/tournaments/{id}, /{id}/matches?q=&round=&status=, /other/matches | organizer | FR13.1-13.5, SEC-2: organizers only (403 for every other role, admins too); another organizer's tournament is 404; names unique per organizer (409, case-insensitive); matches by round (R32 ... Final, Other), then newest |
 | POST /api/matches (multipart) | signed in | FR6.1-6.6, SEC-10: video (.mp4, <= 4 GB, must decode in OpenCV), player1/2_name (2-60, required), title (default "P1 vs P2"), surface, best_of 3/5, match_date (not future), tournament_id + round (organizer's own tournament, or admin) |
-| GET /api/matches?q=&status= | signed in | FR5.1-5.3, FR1.4: own matches, admin all; search title/players; newest first |
-| GET /api/matches/public?q= | anyone | FR3, FR22.9, FR22.10: visibility public only; no owner or error fields |
+| GET /api/matches?q=&status=&order=&mine= | signed in | FR5.1-5.3, FR1.4, FR6.8: own matches, admin all (owner_username) unless mine=true; newest/oldest; every row has tournament_name and queue_position |
+| GET /api/matches/public?q=&order= | anyone | FR3.1-3.3, FR22.9, FR22.10: visibility public only, by published_at; no owner or error fields |
+| GET /api/matches/public/{id}, /public/{id}/overlay, /public/{id}/overlay/status | anyone | FR3.5, FR4.1, FR4.6: published matches only (others 404); overlay with Range; viewers never start a render |
 | GET /api/matches/{id} | owner or admin | SEC-1, FR22.7; anyone else gets the same 404 as a missing match (FR22.8) |
 | DELETE /api/matches/{id} | owner or admin | DB cascade + storage.delete_match_files; 409 while its job is running |
 | GET /api/matches/{id}/events | owner or admin | Event contracts by t_ms; events replaced by a manual correction left out |
@@ -95,8 +102,8 @@ The match is created Registered, then set Queued with a queued job (app/jobs.py)
 left behind when validation fails. If data/raw|tracks|media/<new id> already exists (CLI runs before the database was
 used, e.g. ids 1-6 on the dev machine), those folders are moved to data/orphans/<area>_<id>_<time>
 so old tracks are never resumed as if they belonged to the new upload.
-Public viewing of a match's video, events and score without sign-in (FR4, FR22.9) is not built:
-every per-match endpoint is owner/admin only until the 60% milestone.
+Public viewing without sign-in covers the overlay video only (FR4.1, FR4.6); events, statistics,
+highlights and commentary of public matches (FR4.2-FR4.5) come with the 60% milestone.
 
 ## Processing (worker and orchestrator, Phase 4)
 
@@ -189,7 +196,9 @@ players 3), was 61. Ball is still ~60% of it.
 3. Play/non-play: hold last valid homography up to 2 s (FR17.10) and add is_play to frames.parquet
    (track schema v2); event engine ignores non-play frames (TS-10). Done 2026-12-02 (Phase 5).
 4. Player identity from the FSM: court_half is the fact in players.parquet; add near_player to
-   GameState; per-player views join on game states (FR17.13).
+   GameState; per-player views join on game states (FR17.13). Moved to 60% (2026-12-03): it is
+   scoring-side (Modules 5/6 and the GameState contract, no vision change) and only matters for
+   the score and per-player views, which are built at 60%.
 5. DB schema above; JWT auth (PyJWT + bcrypt), require_role dependency, ownership check on every
    match endpoint (SEC-1, SEC-2), first admin created by CLI.
 6. Browser-playable video: FFmpeg H.264 + faststart after rendering; range-request video endpoint.
@@ -203,10 +212,12 @@ Constraint: pretrained models only, no fine-tuning.
 
 ## Milestones
 
-- 30% (SDS presentation): Modules 1-6 working end to end; refinements 1-6; FastAPI with signup,
-  admin approval, login, upload, jobs + worker, match status page; React + Tailwind basic UI;
-  PostgreSQL through Alembic; overlay video playable in browser.
-- 60%: refinements 7-10; dashboard (score, event log, close calls, ball placement, coverage);
+- 30% (SDS presentation): Modules 1-6 working end to end; refinements 1, 2, 3, 5, 6; FastAPI with
+  signup, admin approval, login, upload, jobs + worker, match status page; React + Tailwind basic
+  UI; PostgreSQL through Alembic; overlay video playable in browser. Decided 2026-12-03: the 30%
+  UI shows the overlay only (no score/events view).
+- 60%: refinement 4 (player identity, Phase 6: it feeds the score and per-player views);
+  refinements 7-10; dashboard (score, event log, close calls, ball placement, coverage);
   public matches; tournaments; Module 7 commentary + Module 8 TTS; first labelled clip and TS-1/2/3.
 - 100%: Module 10 PDF report, Module 11 highlights and close-call replay, full evaluation TS-1..14
   on 3 labelled matches, demo video, thesis.
@@ -376,3 +387,25 @@ Constraint: pretrained models only, no fine-tuning.
   on "You don't have permission to view this page". Sign out now goes to /signin without
   remembering the page, and lib/format.landingPage sends non-admins to My matches whenever the
   remembered page is an admin page. Frontend tests: 15 passed (3 new).
+- 2026-12-03: Phase 6 (player identity, refinement 4) moved to the 60% milestone by the user: it
+  changes the scoring side only (GameState.near_player, player_at helper) and matters once the
+  score and per-player views exist (60%). 30% = what is built now. README: context diagram and
+  orchestration diagrams (Mermaid) added.
+- 2026-12-03: Role screens from the SRS (user asked to implement each user type; agreed: all four
+  role groups now, General/Coach/Broadcaster identical as in SRS Table 2.2). Migration 0004
+  (tournaments.venue, unique name per organizer, matches.published_at; upgrade/downgrade/upgrade
+  and `alembic check` clean). API: app/api/routes/tournaments.py (FR13, organizers only),
+  app/api/match_views.py (shared search, round order, queue positions, tournament/owner names),
+  admin account management (FR14.4) and publishing (FR15), public match + public overlay endpoints
+  (FR3, FR4.1, FR4.6), match list order/mine. Frontend: top bar per role (UI-2), public matches and
+  public match view, My Matches / All Matches table with search, status filter, sort, queue
+  position and visibility, upload with match date and (organizers) tournament + round and "upload
+  the next match" (FR6.3, FR6.4, FR6.7), Tournaments screen, Users & Approvals with type change,
+  deactivate/reactivate, password reset, Publish screen; visibility badge on the match page (UI-3).
+  End to end on a scratch API (port 8001): organizer and coach signed up and approved; organizer
+  made "Islamabad Open" (duplicate name 409) and uploaded into it as semi-final (queue position 1);
+  coach refused a tournament on upload (422) and the Tournaments API (403), admin too (403);
+  admin uploaded, imported video1_10s tracks, published: anonymous public list and overlay (206)
+  worked, the publish started the overlay render; deactivated coach refused at sign-in (403),
+  reactivated (200); unpublish made the public page 404. Tests: 468 passed, 1 skipped (27 new in
+  test_roles.py); frontend 20 passed (5 new). Not built: Evaluation tools (M16; 60% with EngineConfig).
