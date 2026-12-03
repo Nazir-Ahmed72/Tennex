@@ -94,9 +94,68 @@ export function checkVideoFile(file) {
 // goes to their matches (otherwise a user signing in after an admin landed on "no permission").
 export const HOME_PAGE = '/matches'
 const ADMIN_PAGES = ['/admin']
+const ORGANIZER_PAGES = ['/tournaments']
 
 export function landingPage(from, role) {
   if (!from || from === '/signin' || from === '/signup' || from === '/pending') return HOME_PAGE
   if (ADMIN_PAGES.some((p) => from.startsWith(p)) && role !== 'admin') return HOME_PAGE
+  if (ORGANIZER_PAGES.some((p) => from.startsWith(p)) && role !== 'organizer') return HOME_PAGE
   return from
+}
+
+// Tournament rounds (FR6.3), in tournament order.
+export const ROUNDS = [
+  { value: 'r32', label: 'Round of 32' },
+  { value: 'r16', label: 'Round of 16' },
+  { value: 'qf', label: 'Quarter-final' },
+  { value: 'sf', label: 'Semi-final' },
+  { value: 'final', label: 'Final' },
+  { value: 'other', label: 'Other' },
+]
+
+export function roundLabel(value) {
+  return ROUNDS.find((r) => r.value === value)?.label || ''
+}
+
+// Visibility badge (UI-3), the administrator's publish states (FR15.2) and account states, as text.
+export const VISIBILITY = {
+  private: { label: 'Private', tone: 'slate' },
+  public: { label: 'Public', tone: 'violet' },
+}
+
+export const PUBLISH_STATE = {
+  processing: { label: 'Processing', tone: 'blue' },
+  ready: { label: 'Ready, not published', tone: 'amber' },
+  published: { label: 'Published', tone: 'green' },
+  failed: { label: 'Failed', tone: 'red' },
+}
+
+export const USER_STATUS = {
+  pending: { label: 'Pending', tone: 'amber' },
+  active: { label: 'Active', tone: 'green' },
+  rejected: { label: 'Rejected', tone: 'red' },
+  deactivated: { label: 'Deactivated', tone: 'slate' },
+}
+
+// Top bar per role (SRS UI-2). General user, coach and broadcaster are the same (Table 2.2).
+export function navItems(role) {
+  if (!role) return [{ to: '/public', label: 'Public Matches' }]
+  const items = [
+    { to: '/matches', label: 'My Matches' },
+    { to: '/public', label: 'Public Matches' },
+    { to: '/upload', label: 'Upload Match' },
+  ]
+  if (role === 'organizer') items.push({ to: '/tournaments', label: 'Tournaments' })
+  if (role === 'admin') {
+    items.push({ to: '/admin/matches', label: 'All Matches' })
+    items.push({ to: '/admin/users', label: 'Users & Approvals' })
+    items.push({ to: '/admin/publish', label: 'Publish' })
+  }
+  return items
+}
+
+// Today as YYYY-MM-DD in local time, for the "no future match date" limit (FR6.4).
+export function todayIso(now = new Date()) {
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
 }

@@ -1,14 +1,19 @@
-// Page frame with role-based navigation: everyone signed in sees their matches and the upload
-// page; administrators also see the approvals list (FR22.11).
+// Page frame with the role-dependent top bar of SRS UI-2:
+//   viewers (not signed in): Public Matches, Sign in, Sign up
+//   registered users (general, coach, broadcaster): My Matches, Public Matches, Upload Match
+//   tournament organizers: the same plus Tournaments (M13)
+//   administrators: the same plus All Matches, Users & Approvals and Publish (M14, M15)
+// plus the user's name with an account-type badge and Sign out.
 import { Link, NavLink, Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
+import { navItems } from '../lib/format'
 import { RoleBadge } from './ui'
 
 function NavItem({ to, children }) {
   return (
     <NavLink
       to={to}
-      end
+      end={to === '/matches'}
       className={({ isActive }) =>
         `rounded-md px-3 py-2 text-sm font-medium ${isActive ? 'bg-emerald-800 text-white' : 'text-emerald-50 hover:bg-emerald-800/60'}`
       }
@@ -31,20 +36,33 @@ export function Layout() {
     <div className="min-h-screen">
       <header className="bg-emerald-900">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-2 px-4 py-3">
-          <Link to="/matches" className="mr-4 text-lg font-bold tracking-tight text-white">
+          <Link to={user ? '/matches' : '/public'} className="mr-4 text-lg font-bold tracking-tight text-white">
             Tennex
           </Link>
           <nav className="flex flex-wrap gap-1" aria-label="Main">
-            <NavItem to="/matches">My matches</NavItem>
-            <NavItem to="/upload">Upload match</NavItem>
-            {user?.role === 'admin' && <NavItem to="/admin/users">Approvals</NavItem>}
+            {navItems(user?.role).map((item) => (
+              <NavItem key={item.to} to={item.to}>
+                {item.label}
+              </NavItem>
+            ))}
           </nav>
           <div className="ml-auto flex items-center gap-3 text-sm text-emerald-50">
-            <span>{user?.full_name || user?.username}</span>
-            <RoleBadge role={user?.role} />
-            <button type="button" className="rounded-md px-3 py-2 hover:bg-emerald-800/60" onClick={signOutHere}>
-              Sign out
-            </button>
+            {user ? (
+              <>
+                <span>{user.full_name || user.username}</span>
+                <RoleBadge role={user.role} />
+                <button type="button" className="rounded-md px-3 py-2 hover:bg-emerald-800/60" onClick={signOutHere}>
+                  Sign out
+                </button>
+              </>
+            ) : (
+              <>
+                <Link to="/signin" className="rounded-md px-3 py-2 hover:bg-emerald-800/60">Sign in</Link>
+                <Link to="/signup" className="rounded-md bg-white px-3 py-2 font-medium text-emerald-900 hover:bg-emerald-50">
+                  Sign up
+                </Link>
+              </>
+            )}
           </div>
         </div>
       </header>
@@ -55,18 +73,18 @@ export function Layout() {
   )
 }
 
-// Pages behind sign-in. `role` limits a page to one role; others see the SRS message (FR22.11).
-export function RequireAuth({ role, children }) {
+// Pages behind sign-in. `roles` limits a page to those roles; others see the SRS message (FR22.11).
+export function RequireAuth({ roles, children }) {
   const { user } = useAuth()
   const location = useLocation()
   if (!user) return <Navigate to="/signin" replace state={{ from: location.pathname }} />
-  if (role && user.role !== role) {
+  if (roles && !roles.includes(user.role)) {
     return <p className="text-slate-700">You don&apos;t have permission to view this page</p>
   }
   return children
 }
 
-// The sign-in, sign-up and pending pages: centred card, no navigation.
+// The sign-in, sign-up and pending pages: centred card, link back to the public area.
 export function AuthFrame({ title, children }) {
   return (
     <div className="flex min-h-screen items-center justify-center px-4 py-12">
@@ -77,6 +95,9 @@ export function AuthFrame({ title, children }) {
           <h2 className="mb-6 text-xl font-semibold">{title}</h2>
           {children}
         </div>
+        <p className="mt-6 text-center text-sm">
+          <Link to="/public" className="text-emerald-700 hover:underline">Watch public matches without an account</Link>
+        </p>
       </div>
     </div>
   )

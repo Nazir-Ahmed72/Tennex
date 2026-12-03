@@ -5,8 +5,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { errorMessage } from '../api/client'
 import { matches, overlayUrl } from '../api/endpoints'
-import { Alert, ProgressBar, Spinner, StatusBadge } from '../components/ui'
-import { STAGES, formatDate, formatDuration, stageStates } from '../lib/format'
+import { Alert, Badge, ProgressBar, Spinner, StatusBadge } from '../components/ui'
+import { STAGES, VISIBILITY, formatDate, formatDuration, roundLabel, stageStates } from '../lib/format'
 import { useMatchStatus } from '../lib/useMatchStatus'
 
 const OVERLAY_POLL_MS = 4000
@@ -216,6 +216,11 @@ export default function MatchPage() {
           <p className="text-slate-700">
             {match.player1_name} vs {match.player2_name}
           </p>
+          {match.tournament_name && (
+            <p className="text-sm text-slate-600">
+              {match.tournament_name}{match.round ? ` · ${roundLabel(match.round)}` : ''}
+            </p>
+          )}
           <p className="mt-1 text-xs text-slate-500">
             Uploaded {formatDate(match.created_at)}
             {match.duration_s ? ` · ${formatDuration(match.duration_s)}` : ''}
@@ -225,6 +230,7 @@ export default function MatchPage() {
         </div>
         <div className="flex items-center gap-3">
           <StatusBadge status={status} />
+          <Badge tone={VISIBILITY[match.visibility]?.tone}>{VISIBILITY[match.visibility]?.label}</Badge>
           <button type="button" className="btn-secondary" onClick={remove}>
             Delete
           </button>

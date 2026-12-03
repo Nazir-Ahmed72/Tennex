@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { checkVideoFile, formatBytes, formatDuration, landingPage, percent, roleLabel, stageStates, statusInfo } from './format'
+import { checkVideoFile, formatBytes, formatDuration, landingPage, navItems, percent, roleLabel, roundLabel, stageStates, statusInfo, todayIso } from './format'
 
 describe('stageStates', () => {
   it('marks stages before the current one done', () => {
@@ -55,5 +55,30 @@ describe('landingPage after sign-in', () => {
   it('goes to my matches when nothing was remembered', () => {
     expect(landingPage(undefined, 'general')).toBe('/matches')
     expect(landingPage('/signin', 'admin')).toBe('/matches')
+  })
+})
+
+describe('top bar per role (SRS UI-2)', () => {
+  const labels = (role) => navItems(role).map((i) => i.label)
+  it('viewers only see public matches', () => {
+    expect(labels(undefined)).toEqual(['Public Matches'])
+  })
+  it('general user, coach and broadcaster get the same pages (SRS Table 2.2)', () => {
+    const general = labels('general')
+    expect(general).toEqual(['My Matches', 'Public Matches', 'Upload Match'])
+    expect(labels('coach')).toEqual(general)
+    expect(labels('broadcaster')).toEqual(general)
+  })
+  it('organizers add Tournaments, administrators their three screens', () => {
+    expect(labels('organizer')).toEqual(['My Matches', 'Public Matches', 'Upload Match', 'Tournaments'])
+    expect(labels('admin')).toEqual(['My Matches', 'Public Matches', 'Upload Match', 'All Matches', 'Users & Approvals', 'Publish'])
+  })
+  it('a remembered organizer page is only reused by an organizer', () => {
+    expect(landingPage('/tournaments', 'coach')).toBe('/matches')
+    expect(landingPage('/tournaments', 'organizer')).toBe('/tournaments')
+  })
+  it('rounds and today are formatted for the forms', () => {
+    expect(roundLabel('qf')).toBe('Quarter-final')
+    expect(todayIso(new Date(2026, 0, 5))).toBe('2026-01-05')
   })
 })
